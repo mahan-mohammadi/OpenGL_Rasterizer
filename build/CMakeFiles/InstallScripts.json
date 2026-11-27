@@ -1,0 +1,7 @@
+{
+	"InstallScripts" : 
+	[
+		"/home/mahan/OpenGLRenderer/build/cmake_install.cmake"
+	],
+	"Parallel" : false
+}

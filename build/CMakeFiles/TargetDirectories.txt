@@ -1,0 +1,4 @@
+/home/mahan/OpenGLRenderer/build/CMakeFiles/glad.dir
+/home/mahan/OpenGLRenderer/build/CMakeFiles/renderer.dir
+/home/mahan/OpenGLRenderer/build/CMakeFiles/edit_cache.dir
+/home/mahan/OpenGLRenderer/build/CMakeFiles/rebuild_cache.dir
