@@ -8,8 +8,28 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <exception>
 #include <iostream>
+
+namespace
+{
+    bool mat4NearlyEqual(const glm::mat4& a, const glm::mat4& b, float eps = 1e-5f)
+    {
+        for (int c = 0; c < 4; ++c)
+            for (int r = 0; r < 4; ++r)
+                if (std::abs(a[c][r] - b[c][r]) > eps)
+                    return false;
+        return true;
+    }
+
+    bool vec3NearlyEqual(const glm::vec3& a, const glm::vec3& b, float eps = 1e-5f)
+    {
+        return std::abs(a.x - b.x) <= eps &&
+               std::abs(a.y - b.y) <= eps &&
+               std::abs(a.z - b.z) <= eps;
+    }
+}
 
 Renderer::Renderer(
     int width,
@@ -19,10 +39,12 @@ Renderer::Renderer(
 )
     : m_sceneShader(assetDirectory + "/shaders/scene.vert", assetDirectory + "/shaders/scene.frag"),
       m_depthShader(assetDirectory + "/shaders/depth.vert", assetDirectory + "/shaders/depth.frag"),
+      m_pointDepthShader(assetDirectory + "/shaders/point_depth.vert", assetDirectory + "/shaders/point_depth.frag"),
       m_outlineShader(assetDirectory + "/shaders/outline.vert", assetDirectory + "/shaders/outline.frag"),
       m_blurShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/blur.frag"),
       m_postShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/postprocess.frag"),
       m_shadowMap(2048),
+      m_pointShadowMaps{PointShadowMap(512), PointShadowMap(512), PointShadowMap(512), PointShadowMap(512)},
       m_postProcessor(width, height),
       m_ibl(assetDirectory + "/shaders/")
 {
@@ -75,7 +97,7 @@ bool Renderer::validatePipeline(const RenderConfig& config, std::string* outRepo
 {
     std::string reason;
 
-    if (!m_sceneShader.isValid() || !m_depthShader.isValid() ||
+    if (!m_sceneShader.isValid() || !m_depthShader.isValid() || !m_pointDepthShader.isValid() ||
         !m_outlineShader.isValid() || !m_blurShader.isValid() || !m_postShader.isValid())
     {
         if (outReport)
@@ -88,6 +110,16 @@ bool Renderer::validatePipeline(const RenderConfig& config, std::string* outRepo
         if (outReport)
             *outReport = reason;
         return false;
+    }
+
+    for (const PointShadowMap& ptShadow : m_pointShadowMaps)
+    {
+        if (!ptShadow.validate(&reason))
+        {
+            if (outReport)
+                *outReport = reason;
+            return false;
+        }
     }
 
     if (!m_postProcessor.validate(&reason))
@@ -170,42 +202,63 @@ void Renderer::render(
     if (hasGpuQuery)
         glBeginQuery(GL_TIME_ELAPSED, m_gpuQueries[m_queryWriteIndex].get());
 
-    const glm::mat4 lightSpaceMatrix =
-        scene.directionalLight().lightSpaceMatrix(m_shadowMap.getResolution());
-    const bool needShadowPass =
-        (m_lastScene != &scene || m_renderedShadowVersion != scene.shadowVersion());
+    const float aspect = static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight);
+    constexpr float nearPlane = 0.1f;
+    const glm::mat4 projection = camera.getProjectionMatrix(aspect, nearPlane, scene.suggestedFarPlane());
+    const glm::mat4 view = camera.getViewMatrix();
+    const glm::mat4 cameraVP = projection * view;
+    const glm::vec3 cameraPosition = glm::vec3(glm::inverse(view)[3]);
 
-    if (needShadowPass)
+    const bool sceneOrVersionChanged =
+        (m_lastScene != &scene || m_renderedShadowVersion != scene.shadowVersion());
+    const bool cameraChanged = !mat4NearlyEqual(m_lastShadowCameraVP, cameraVP);
+
+    if (sceneOrVersionChanged || cameraChanged)
     {
-        const auto shadowCullStart = Clock::now();
-        const Frustum lightFrustum = Frustum::fromViewProjection(lightSpaceMatrix);
-        prepareCulledIndices(scene, lightFrustum, true, m_shadowIndices);
-        m_stats.cullAndPrepMs +=
-            std::chrono::duration<double, std::milli>(Clock::now() - shadowCullStart).count();
+        scene.directionalLight().computeCascades(
+            view,
+            camera.getZoom(),
+            aspect,
+            nearPlane,
+            m_shadowMap.getResolution(),
+            m_cachedCascadeSplits,
+            m_cachedCascadeMatrices
+        );
 
         const auto shadowStart = Clock::now();
-        m_stats.shadowItems = renderShadowPass(scene, lightSpaceMatrix, viewportWidth, viewportHeight);
-        m_stats.shadowPassMs =
+        m_stats.shadowItems += renderDirectionalCascades(
+            scene, m_cachedCascadeMatrices, viewportWidth, viewportHeight
+        );
+        m_stats.shadowPassMs +=
             std::chrono::duration<double, std::milli>(Clock::now() - shadowStart).count();
-        m_stats.drawCalls += m_stats.shadowItems;
-        m_lastScene = &scene;
-        m_renderedShadowVersion = scene.shadowVersion();
+        m_lastShadowCameraVP = cameraVP;
         ++m_shadowPassCount;
     }
 
-    const float aspect = static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight);
-    const glm::mat4 projection = camera.getProjectionMatrix(aspect, 0.1f, scene.suggestedFarPlane());
-    const glm::mat4 view = camera.getViewMatrix();
-    const glm::vec3 cameraPosition = glm::vec3(glm::inverse(view)[3]);
-    const Frustum cameraFrustum = Frustum::fromViewProjection(projection * view);
+    const auto pointShadowStart = Clock::now();
+    const std::size_t pointShadowDraws = renderPointShadowPasses(scene, viewportWidth, viewportHeight);
+    if (pointShadowDraws > 0)
+    {
+        m_stats.shadowItems += pointShadowDraws;
+        m_stats.shadowPassMs +=
+            std::chrono::duration<double, std::milli>(Clock::now() - pointShadowStart).count();
+    }
+    m_stats.drawCalls += m_stats.shadowItems;
+
+    m_lastScene = &scene;
+    m_renderedShadowVersion = scene.shadowVersion();
+
+    const Frustum cameraFrustum = Frustum::fromViewProjection(cameraVP);
 
     const auto cullStart = Clock::now();
     prepareCulledIndices(scene, cameraFrustum, false, m_visibleIndices);
 
-    // Front-to-back sort for early-Z depth rejection while preserving deterministic tie-breaking.
-    if (m_visibleIndices.size() > 1)
+    const auto& items = scene.items();
+    m_opaqueIndices.clear();
+    m_transparentIndices.clear();
+
+    if (!m_visibleIndices.empty())
     {
-        const auto& items = scene.items();
         m_sortScratch.resize(m_visibleIndices.size());
         for (std::size_t i = 0; i < m_visibleIndices.size(); ++i)
         {
@@ -213,21 +266,48 @@ void Renderer::render(
             const glm::vec3 delta = items[idx].worldBounds.center - cameraPosition;
             m_sortScratch[i] = {glm::dot(delta, delta), idx};
         }
-        std::sort(
-            m_sortScratch.begin(),
-            m_sortScratch.end(),
-            [](const auto& a, const auto& b)
+
+        for (const auto& entry : m_sortScratch)
+        {
+            if (items[entry.second].material.isTransparent())
+                m_transparentIndices.push_back(entry.second);
+            else
+                m_opaqueIndices.push_back(entry.second);
+        }
+
+        auto sortByDistance = [&](std::vector<std::size_t>& list, bool backToFront)
+        {
+            if (list.size() <= 1)
+                return;
+            m_sortScratch.resize(list.size());
+            for (std::size_t i = 0; i < list.size(); ++i)
             {
-                if (a.first != b.first)
-                    return a.first < b.first;
-                return a.second < b.second;
+                const std::size_t idx = list[i];
+                const glm::vec3 delta = items[idx].worldBounds.center - cameraPosition;
+                m_sortScratch[i] = {glm::dot(delta, delta), idx};
             }
-        );
-        for (std::size_t i = 0; i < m_visibleIndices.size(); ++i)
-            m_visibleIndices[i] = m_sortScratch[i].second;
+            std::sort(
+                m_sortScratch.begin(),
+                m_sortScratch.end(),
+                [backToFront](const auto& a, const auto& b)
+                {
+                    if (a.first != b.first)
+                        return backToFront ? (a.first > b.first) : (a.first < b.first);
+                    return a.second < b.second;
+                }
+            );
+            for (std::size_t i = 0; i < list.size(); ++i)
+                list[i] = m_sortScratch[i].second;
+        };
+
+        // Opaque front-to-back (Early-Z), transparent back-to-front (painter's order).
+        sortByDistance(m_opaqueIndices, false);
+        sortByDistance(m_transparentIndices, true);
     }
 
     m_stats.cullAndPrepMs += std::chrono::duration<double, std::milli>(Clock::now() - cullStart).count();
+    m_stats.opaqueItems = m_opaqueIndices.size();
+    m_stats.transparentItems = m_transparentIndices.size();
     m_stats.visibleItems = m_visibleIndices.size();
 
     const auto sceneStart = Clock::now();
@@ -236,16 +316,22 @@ void Renderer::render(
     if (safeConfig.enableWireframe)
         glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 
-    renderScenePass(scene, view, projection, lightSpaceMatrix, safeConfig);
-    m_stats.drawCalls += m_visibleIndices.size();
+    if (!m_opaqueIndices.empty())
+    {
+        renderGeometryPass(
+            scene, m_opaqueIndices, view, projection,
+            m_cachedCascadeMatrices, m_cachedCascadeSplits, safeConfig, false
+        );
+        m_stats.drawCalls += m_opaqueIndices.size();
+    }
 
     if (safeConfig.enableWireframe)
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
-    if (safeConfig.enableOutlines && safeConfig.debugView == DebugViewMode::None)
+    if (safeConfig.enableOutlines && safeConfig.debugView == DebugViewMode::None && !m_opaqueIndices.empty())
     {
         renderOutlinePass(scene, view, projection, safeConfig);
-        m_stats.drawCalls += m_visibleIndices.size();
+        m_stats.drawCalls += m_opaqueIndices.size();
     }
 
     if (safeConfig.enableSkybox && safeConfig.debugView == DebugViewMode::None)
@@ -253,6 +339,22 @@ void Renderer::render(
         m_ibl.renderSkybox(view, projection, safeConfig.iblIntensity);
         ++m_stats.drawCalls;
     }
+
+    if (!m_transparentIndices.empty())
+    {
+        if (safeConfig.enableWireframe)
+            glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+
+        renderGeometryPass(
+            scene, m_transparentIndices, view, projection,
+            m_cachedCascadeMatrices, m_cachedCascadeSplits, safeConfig, true
+        );
+        m_stats.drawCalls += m_transparentIndices.size();
+
+        if (safeConfig.enableWireframe)
+            glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    }
+
     m_stats.scenePassMs = std::chrono::duration<double, std::milli>(Clock::now() - sceneStart).count();
 
     const auto postStart = Clock::now();
@@ -306,7 +408,7 @@ void Renderer::prepareCulledIndices(
         outIndices.reserve(items.size());
         for (std::size_t i = 0; i < items.size(); ++i)
         {
-            if (requireShadowCaster && !items[i].castsShadow)
+            if (requireShadowCaster && (!items[i].castsShadow || items[i].material.isTransparent()))
                 continue;
             if (frustum.intersectsSphere(items[i].worldBounds))
                 outIndices.push_back(i);
@@ -329,7 +431,7 @@ void Renderer::prepareCulledIndices(
             auto& bucket = m_cullBuckets[threadIdx];
             for (std::size_t i = begin; i < end; ++i)
             {
-                if (requireShadowCaster && !items[i].castsShadow)
+                if (requireShadowCaster && (!items[i].castsShadow || items[i].material.isTransparent()))
                     continue;
                 if (frustum.intersectsSphere(items[i].worldBounds))
                     bucket.push_back(i);
@@ -352,39 +454,127 @@ void Renderer::prepareCulledIndices(
     }
 }
 
-std::size_t Renderer::renderShadowPass(
+std::size_t Renderer::renderDirectionalCascades(
     const Scene& scene,
-    const glm::mat4& lightSpaceMatrix,
+    const std::array<glm::mat4, ShadowMap::kCascadeCount>& cascadeMatrices,
     int viewportWidth,
     int viewportHeight
 )
 {
-    m_shadowMap.begin(lightSpaceMatrix);
+    std::size_t totalDraws = 0;
+    const auto& items = scene.items();
+
     glEnable(GL_DEPTH_TEST);
     glCullFace(GL_FRONT);
-
     m_depthShader.use();
-    m_depthShader.setMat4("uLightSpace", lightSpaceMatrix);
 
-    const auto& items = scene.items();
-    for (std::size_t idx : m_shadowIndices)
+    for (std::size_t c = 0; c < ShadowMap::kCascadeCount; ++c)
     {
-        const RenderItem& item = items[idx];
-        m_depthShader.setMat4("uModel", item.transform);
-        drawItem(item, m_depthShader, false);
+        const Frustum cascadeFrustum = Frustum::fromViewProjection(cascadeMatrices[c]);
+        prepareCulledIndices(scene, cascadeFrustum, true, m_shadowIndices);
+
+        m_shadowMap.beginCascade(c, cascadeMatrices[c]);
+        m_depthShader.setMat4("uLightSpace", cascadeMatrices[c]);
+
+        for (std::size_t idx : m_shadowIndices)
+        {
+            const RenderItem& item = items[idx];
+            m_depthShader.setMat4("uModel", item.transform);
+            drawItem(item, m_depthShader, false);
+        }
+
+        totalDraws += m_shadowIndices.size();
     }
 
     m_shadowMap.end(viewportWidth, viewportHeight);
     glCullFace(GL_BACK);
-    return m_shadowIndices.size();
+    return totalDraws;
 }
 
-void Renderer::renderScenePass(
+std::size_t Renderer::renderPointShadowPasses(
     const Scene& scene,
+    int viewportWidth,
+    int viewportHeight
+)
+{
+    const auto& lights = scene.pointLights();
+    const std::size_t count = std::min(lights.size(), kMaxPointLights);
+    const auto& items = scene.items();
+    std::size_t totalDraws = 0;
+
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const PointLight& light = lights[i];
+        const bool active = light.castsShadow && light.intensity > 0.0f;
+        if (!active)
+        {
+            m_pointShadowActive[i] = false;
+            continue;
+        }
+
+        const bool dirty =
+            (m_lastScene != &scene) ||
+            (!m_pointShadowActive[i]) ||
+            (m_pointShadowVersion[i] != scene.shadowVersion()) ||
+            (!vec3NearlyEqual(m_pointShadowLastPos[i], light.position));
+
+        if (!dirty)
+            continue;
+
+        if (totalDraws == 0)
+        {
+            glEnable(GL_DEPTH_TEST);
+            glCullFace(GL_FRONT);
+            m_pointDepthShader.use();
+            m_pointDepthShader.setFloat("uFarPlane", kPointShadowFarPlane);
+        }
+
+        m_pointDepthShader.setVec3("uLightPos", light.position);
+        const auto transforms = PointShadowMap::shadowTransforms(
+            light.position, 0.2f, kPointShadowFarPlane
+        );
+
+        for (std::size_t face = 0; face < 6; ++face)
+        {
+            const Frustum faceFrustum = Frustum::fromViewProjection(transforms[face]);
+            prepareCulledIndices(scene, faceFrustum, true, m_shadowIndices);
+
+            m_pointShadowMaps[i].beginFace(face);
+            m_pointDepthShader.setMat4("uLightSpace", transforms[face]);
+
+            for (std::size_t idx : m_shadowIndices)
+            {
+                const RenderItem& item = items[idx];
+                m_pointDepthShader.setMat4("uModel", item.transform);
+                drawItem(item, m_pointDepthShader, false);
+            }
+            totalDraws += m_shadowIndices.size();
+        }
+
+        m_pointShadowMaps[i].end(viewportWidth, viewportHeight);
+        m_pointShadowVersion[i] = scene.shadowVersion();
+        m_pointShadowLastPos[i] = light.position;
+        m_pointShadowActive[i] = true;
+    }
+
+    for (std::size_t i = count; i < kMaxPointLights; ++i)
+        m_pointShadowActive[i] = false;
+
+    if (totalDraws > 0)
+        glCullFace(GL_BACK);
+
+    return totalDraws;
+}
+
+void Renderer::renderGeometryPass(
+    const Scene& scene,
+    const std::vector<std::size_t>& indices,
     const glm::mat4& view,
     const glm::mat4& projection,
-    const glm::mat4& lightSpaceMatrix,
-    const RenderConfig& config
+    const std::array<glm::mat4, ShadowMap::kCascadeCount>& cascadeMatrices,
+    const std::array<float, ShadowMap::kCascadeCount>& cascadeSplits,
+    const RenderConfig& config,
+    bool transparentPass
 )
 {
     const glm::vec3 cameraPosition = glm::vec3(glm::inverse(view)[3]);
@@ -393,38 +583,98 @@ void Renderer::renderScenePass(
     m_sceneShader.use();
     m_sceneShader.setMat4("uView", view);
     m_sceneShader.setMat4("uProjection", projection);
-    m_sceneShader.setMat4("uLightSpace", lightSpaceMatrix);
     m_sceneShader.setVec3("viewPos", cameraPosition);
     m_sceneShader.setInt("uDebugView", static_cast<int>(config.debugView));
     configureLighting(scene, config);
 
+    static const std::array<std::string, ShadowMap::kCascadeCount> cascadeMatrixNames = {{
+        "uCascadeLightSpaces[0]",
+        "uCascadeLightSpaces[1]",
+        "uCascadeLightSpaces[2]"
+    }};
+    static const std::array<std::string, ShadowMap::kCascadeCount> cascadeSplitNames = {{
+        "uCascadeSplits[0]",
+        "uCascadeSplits[1]",
+        "uCascadeSplits[2]"
+    }};
+
+    for (std::size_t c = 0; c < ShadowMap::kCascadeCount; ++c)
+    {
+        m_sceneShader.setMat4(cascadeMatrixNames[c], cascadeMatrices[c]);
+        m_sceneShader.setFloat(cascadeSplitNames[c], cascadeSplits[c]);
+    }
+
     m_sceneShader.setInt("shadowMap", 4);
     glActiveTexture(GL_TEXTURE4);
-    glBindTexture(GL_TEXTURE_2D, m_shadowMap.depthTexture());
+    glBindTexture(GL_TEXTURE_2D_ARRAY, m_shadowMap.depthTexture());
+
+    static const std::array<std::string, kMaxPointLights> pointShadowNames = {{
+        "uPointShadowMap0",
+        "uPointShadowMap1",
+        "uPointShadowMap2",
+        "uPointShadowMap3"
+    }};
+    m_sceneShader.setFloat("uPointShadowFarPlane", kPointShadowFarPlane);
+    for (std::size_t i = 0; i < kMaxPointLights; ++i)
+    {
+        const int unit = static_cast<int>(9 + i);
+        m_sceneShader.setInt(pointShadowNames[i], unit);
+        glActiveTexture(GL_TEXTURE9 + static_cast<GLenum>(i));
+        glBindTexture(GL_TEXTURE_CUBE_MAP, m_pointShadowMaps[i].cubemapTexture());
+    }
 
     m_ibl.bind(m_sceneShader);
 
-    const bool writeStencil = config.enableOutlines && config.debugView == DebugViewMode::None;
-    if (writeStencil)
+    if (transparentPass)
     {
-        glEnable(GL_STENCIL_TEST);
-        glStencilFunc(GL_ALWAYS, 1, 0xFF);
-        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-        glStencilMask(0xFF);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDepthMask(GL_FALSE);
+    }
+    else
+    {
+        glDisable(GL_BLEND);
+        glDepthMask(GL_TRUE);
+
+        if (config.enableOutlines && config.debugView == DebugViewMode::None)
+        {
+            glEnable(GL_STENCIL_TEST);
+            glStencilFunc(GL_ALWAYS, 1, 0xFF);
+            glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+            glStencilMask(0xFF);
+        }
     }
 
-    for (std::size_t idx : m_visibleIndices)
+    for (std::size_t idx : indices)
     {
         const RenderItem& item = items[idx];
+        if (transparentPass && item.material.doubleSided)
+            glDisable(GL_CULL_FACE);
+
         applyMaterial(m_sceneShader, item.material);
         m_sceneShader.setMat4("uModel", item.transform);
         m_sceneShader.setMat3("uNormalMatrix", item.normalMatrix);
         drawItem(item, m_sceneShader, true);
+
+        if (transparentPass && item.material.doubleSided)
+            glEnable(GL_CULL_FACE);
+    }
+
+    if (transparentPass)
+    {
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        glEnable(GL_CULL_FACE);
     }
 
     m_ibl.unbind();
+    for (std::size_t i = 0; i < kMaxPointLights; ++i)
+    {
+        glActiveTexture(GL_TEXTURE9 + static_cast<GLenum>(i));
+        glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    }
     glActiveTexture(GL_TEXTURE4);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     glActiveTexture(GL_TEXTURE0);
 }
 
@@ -447,7 +697,7 @@ void Renderer::renderOutlinePass(
     m_outlineShader.setFloat("uOutlineWidth", config.outlineWidth);
     m_outlineShader.setVec3("uOutlineColor", config.outlineColor);
 
-    for (std::size_t idx : m_visibleIndices)
+    for (std::size_t idx : m_opaqueIndices)
     {
         const RenderItem& item = items[idx];
         m_outlineShader.setMat4("uModel", item.transform);
@@ -467,7 +717,6 @@ void Renderer::configureLighting(
 {
     const DirectionalLight& dirLight = scene.directionalLight();
     const auto& lights = scene.pointLights();
-    constexpr std::size_t maxPointLights = 4;
 
     m_sceneShader.setInt("uShadingMode", static_cast<int>(config.shadingMode));
     m_sceneShader.setInt("uToonBands", config.toonBands);
@@ -478,14 +727,14 @@ void Renderer::configureLighting(
     m_sceneShader.setVec3("directionalLight.color", dirLight.color);
     m_sceneShader.setFloat("directionalLight.intensity", dirLight.intensity);
 
-    const std::size_t lightCount = std::min(lights.size(), maxPointLights);
+    const std::size_t lightCount = std::min(lights.size(), kMaxPointLights);
     m_sceneShader.setInt("numPointLights", static_cast<int>(lightCount));
 
-    static const std::array<std::array<std::string, 3>, maxPointLights> lightUniformNames = {{
-        {"pointLights[0].position", "pointLights[0].color", "pointLights[0].intensity"},
-        {"pointLights[1].position", "pointLights[1].color", "pointLights[1].intensity"},
-        {"pointLights[2].position", "pointLights[2].color", "pointLights[2].intensity"},
-        {"pointLights[3].position", "pointLights[3].color", "pointLights[3].intensity"}
+    static const std::array<std::array<std::string, 4>, kMaxPointLights> lightUniformNames = {{
+        {"pointLights[0].position", "pointLights[0].color", "pointLights[0].intensity", "pointLights[0].castsShadow"},
+        {"pointLights[1].position", "pointLights[1].color", "pointLights[1].intensity", "pointLights[1].castsShadow"},
+        {"pointLights[2].position", "pointLights[2].color", "pointLights[2].intensity", "pointLights[2].castsShadow"},
+        {"pointLights[3].position", "pointLights[3].color", "pointLights[3].intensity", "pointLights[3].castsShadow"}
     }};
 
     for (std::size_t i = 0; i < lightCount; ++i)
@@ -493,6 +742,7 @@ void Renderer::configureLighting(
         m_sceneShader.setVec3(lightUniformNames[i][0], lights[i].position);
         m_sceneShader.setVec3(lightUniformNames[i][1], lights[i].color);
         m_sceneShader.setFloat(lightUniformNames[i][2], lights[i].intensity);
+        m_sceneShader.setInt(lightUniformNames[i][3], lights[i].castsShadow ? 1 : 0);
     }
 }
 
@@ -503,8 +753,17 @@ void Renderer::applyMaterial(const Shader& shader, const MaterialParams& mat)
     shader.setFloat("uRoughness", mat.roughness);
     shader.setFloat("uAO", mat.ao);
     shader.setVec3("uEmissive", mat.emissive);
+    shader.setFloat("uOpacity", mat.opacity);
     shader.setVec3("uRimColor", mat.rimColor);
     shader.setFloat("uRimStrength", mat.rimStrength);
+}
+
+void Renderer::drawItem(const RenderItem& item, const Shader& shader, bool bindTextures)
+{
+    if (item.model)
+        item.model->draw(shader, bindTextures);
+    else if (item.mesh)
+        item.mesh->draw(shader, bindTextures);
 }
 
 bool Renderer::saveScreenshotPNG(const std::string& path, int width, int height)
@@ -525,12 +784,4 @@ bool Renderer::saveScreenshotPNG(const std::string& path, int width, int height)
 
     stbi_flip_vertically_on_write(1);
     return stbi_write_png(path.c_str(), width, height, 3, pixels.data(), width * 3) != 0;
-}
-
-void Renderer::drawItem(const RenderItem& item, const Shader& shader, bool bindTextures)
-{
-    if (item.model)
-        item.model->draw(shader, bindTextures);
-    else if (item.mesh)
-        item.mesh->draw(shader, bindTextures);
 }

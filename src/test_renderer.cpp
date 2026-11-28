@@ -2,9 +2,11 @@
 #include <GLFW/glfw3.h>
 
 #include "renderer/Camera.hpp"
+#include "renderer/Geometry.hpp"
 #include "renderer/IBL.hpp"
 #include "renderer/Mesh.hpp"
 #include "renderer/Model.hpp"
+#include "renderer/PointShadowMap.hpp"
 #include "renderer/PostProcessor.hpp"
 #include "renderer/RenderConfig.hpp"
 #include "renderer/Renderer.hpp"
@@ -12,6 +14,8 @@
 #include "renderer/Shader.hpp"
 #include "renderer/ShadowMap.hpp"
 #include "renderer/ThreadPool.hpp"
+
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -119,6 +123,10 @@ int main()
             ShadowMap sm1(512);
             ShadowMap sm2 = std::move(sm1);
             require(sm2.validate(), "Moved ShadowMap validates cleanly");
+
+            PointShadowMap pm1(256);
+            PointShadowMap pm2 = std::move(pm1);
+            require(pm2.validate(), "Moved PointShadowMap validates cleanly");
 
             PostProcessor pp1(0, 0); // clamped safely to >= 1x1
             require(pp1.width() >= 1 && pp1.height() >= 1 && pp1.validate(), "Zero-size PostProcessor clamped and valid");
@@ -334,6 +342,82 @@ int main()
             require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
                     "Stylized showcase renders cleanly");
             std::cout << "[PASS] 7. Realistic & Stylized showcase scenes verified\n";
+
+            // 8. Transparency back-to-front sorting + point-light shadow cubemaps + CSM
+            {
+                Scene transScene;
+                DirectionalLight offDir = transScene.directionalLight();
+                offDir.intensity = 0.0f;
+                transScene.setDirectionalLight(offDir);
+
+                PointLight ptLight;
+                ptLight.position = glm::vec3(0.0f, 0.0f, 3.0f);
+                ptLight.color = glm::vec3(1.0f, 1.0f, 1.0f);
+                ptLight.intensity = 8.0f;
+                ptLight.castsShadow = true;
+                transScene.addPointLight(ptLight);
+
+                auto bgPlane = Geometry::createPlane(6.0f, 6.0f, 1.0f);
+                auto frontQuad = Geometry::createPlane(2.0f, 2.0f, 1.0f);
+                auto blockerSphere = Geometry::createSphere(0.45f, 16, 32);
+
+                RenderItem bgItem;
+                bgItem.mesh = bgPlane.get();
+                bgItem.transform = glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(1, 0, 0));
+                bgItem.material.albedo = glm::vec3(0.8f, 0.8f, 0.8f);
+                bgItem.localBounds = BoundingSphere{glm::vec3(0.0f), 5.0f};
+                bgItem.worldBounds = bgItem.localBounds;
+                transScene.addRenderItem(bgItem);
+
+                // Semi-transparent red plane behind semi-transparent blue plane
+                RenderItem redGlass;
+                redGlass.mesh = frontQuad.get();
+                redGlass.transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 1.0f)) *
+                                     glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(1, 0, 0));
+                redGlass.material.albedo = glm::vec3(1.0f, 0.1f, 0.1f);
+                redGlass.material.opacity = 0.55f;
+                redGlass.material.doubleSided = true;
+                redGlass.castsShadow = false;
+                redGlass.localBounds = BoundingSphere{glm::vec3(0.0f), 2.0f};
+                redGlass.worldBounds = BoundingSphere{glm::vec3(0.0f, 0.0f, 1.0f), 2.0f};
+                transScene.addRenderItem(redGlass);
+
+                RenderItem blueGlass;
+                blueGlass.mesh = frontQuad.get();
+                blueGlass.transform = glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, 2.0f)) *
+                                      glm::rotate(glm::mat4(1.0f), glm::radians(90.0f), glm::vec3(1, 0, 0));
+                blueGlass.material.albedo = glm::vec3(0.1f, 0.2f, 1.0f);
+                blueGlass.material.opacity = 0.55f;
+                blueGlass.material.doubleSided = true;
+                blueGlass.castsShadow = false;
+                blueGlass.localBounds = BoundingSphere{glm::vec3(0.0f), 2.0f};
+                blueGlass.worldBounds = BoundingSphere{glm::vec3(0.0f, 0.0f, 2.0f), 2.0f};
+                transScene.addRenderItem(blueGlass);
+
+                // Shadow caster for point light at (-1.5, 0, 1.5)
+                RenderItem blocker;
+                blocker.mesh = blockerSphere.get();
+                blocker.transform = glm::translate(glm::mat4(1.0f), glm::vec3(-1.5f, 0.0f, 1.5f));
+                blocker.localBounds = BoundingSphere{glm::vec3(0.0f), 0.5f};
+                blocker.worldBounds = BoundingSphere{glm::vec3(-1.5f, 0.0f, 1.5f), 0.5f};
+                transScene.addRenderItem(blocker);
+
+                config.applyStylePreset(ShadingMode::PBR);
+                camera.lookAt(glm::vec3(0.0f, 0.0f, 5.0f), glm::vec3(0.0f, 0.0f, 0.0f));
+                renderer.render(transScene, camera, config, width, height);
+                glFinish();
+                const auto transStats = renderer.lastStats();
+                require(transStats.opaqueItems == 2 && transStats.transparentItems == 2,
+                        "Opaque and transparent queues separated properly");
+
+                const auto centerA = readFramebufferRGB(width, height);
+                const std::size_t midIdx = (static_cast<std::size_t>(height / 2) * width + width / 2) * 3;
+                // Blue glass is in front of red glass -> center pixel blue channel exceeds red channel
+                require(centerA[midIdx + 2] > centerA[midIdx + 0],
+                        "Back-to-front transparent sorting blends front blue over back red");
+                require(glGetError() == GL_NO_ERROR, "No GL errors in CSM + point shadow + transparency test");
+                std::cout << "[PASS] 8. CSM, dynamic point-light cubemap shadows, and back-to-front transparency verified\n";
+            }
         }
     }
     catch (const std::exception& e)

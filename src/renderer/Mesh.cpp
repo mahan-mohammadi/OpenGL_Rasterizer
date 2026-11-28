@@ -135,6 +135,7 @@ void Mesh::draw(const Shader& shader, bool bindTextures) const
             shader.setFloat("uRoughness", material->roughness);
             shader.setFloat("uAO", material->ao);
             shader.setVec3("uEmissive", material->emissive);
+            shader.setFloat("uOpacity", material->opacity);
             shader.setVec3("uRimColor", material->rimColor);
             shader.setFloat("uRimStrength", material->rimStrength);
         }

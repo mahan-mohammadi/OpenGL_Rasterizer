@@ -4,6 +4,7 @@
 #include "Shader.hpp"
 
 #include <assimp/Importer.hpp>
+#include <assimp/GltfMaterial.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 
@@ -299,6 +300,21 @@ std::unique_ptr<Mesh> Model::processMesh(
             params.emissive = glm::vec3(emissiveFactor.r, emissiveFactor.g, emissiveFactor.b);
         if (hasEmissiveTex && glm::dot(params.emissive, params.emissive) < 1e-4f)
             params.emissive = glm::vec3(1.0f);
+
+        float opacity = 1.0f;
+        if (material->Get(AI_MATKEY_OPACITY, opacity) == AI_SUCCESS)
+            params.opacity = std::clamp(opacity, 0.0f, 1.0f);
+
+        aiString alphaMode;
+        if (material->Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode) == AI_SUCCESS)
+        {
+            if (std::string(alphaMode.C_Str()) == "BLEND" && params.opacity >= 0.999f)
+                params.opacity = 0.99f;
+        }
+
+        int twoSided = 0;
+        if (material->Get(AI_MATKEY_TWOSIDED, twoSided) == AI_SUCCESS)
+            params.doubleSided = (twoSided != 0);
 
         meshMaterial = params;
     }

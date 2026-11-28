@@ -3,11 +3,15 @@
 #include <glad/gl.h>
 #include <glm/glm.hpp>
 
+#include <array>
+#include <cstddef>
 #include <string>
 
 class ShadowMap
 {
 public:
+    static constexpr std::size_t kCascadeCount = 3;
+
     explicit ShadowMap(unsigned int resolution = 2048);
     ~ShadowMap();
 
@@ -16,17 +20,19 @@ public:
     ShadowMap(ShadowMap&& other) noexcept;
     ShadowMap& operator=(ShadowMap&& other) noexcept;
 
-    void begin(const glm::mat4& lightSpaceMatrix);
+    void beginCascade(std::size_t cascadeIndex, const glm::mat4& lightSpaceMatrix);
     void end(int viewportWidth, int viewportHeight) const;
 
     GLuint depthTexture() const;
     unsigned int getResolution() const;
     bool validate(std::string* outReason = nullptr) const;
-    const glm::mat4& lightSpaceMatrix() const;
+    const std::array<glm::mat4, kCascadeCount>& cascadeMatrices() const;
 
 private:
     GLuint framebuffer = 0;
     GLuint depthTextureID = 0;
     unsigned int resolution = 0;
-    glm::mat4 lightSpace = glm::mat4(1.0f);
+    std::array<glm::mat4, kCascadeCount> cascadeLightSpaces{
+        glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)
+    };
 };

@@ -303,11 +303,13 @@ void PostProcessor::endScenePassAndRender(
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, m_colorBuffers[1]);
     glActiveTexture(GL_TEXTURE3);
-    glBindTexture(GL_TEXTURE_2D, shadowDepthTexture);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, shadowDepthTexture);
 
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    for (int unit = 3; unit >= 0; --unit)
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
+    for (int unit = 2; unit >= 0; --unit)
     {
         glActiveTexture(GL_TEXTURE0 + unit);
         glBindTexture(GL_TEXTURE_2D, 0);

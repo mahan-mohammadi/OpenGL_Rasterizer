@@ -12,8 +12,31 @@ A C++20 real-time 3D rasterization renderer built from the ground up on Linux us
 - **Dual Visual Styles (`RenderConfig`):**
   - **Realistic Mode (PBR):** Cook-Torrance GGX metallic-roughness shading, tangent-space normal mapping, split-sum Image-Based Lighting (IBL) with procedural HDR sky or equirectangular `.hdr` environments, directional and point lighting, HDR rendering (`GL_RGBA16F`), quarter-resolution ping-pong Gaussian bloom, ACES filmic tone mapping, and sRGB gamma correction.
   - **Stylized Mode (Toon):** Quantized cel-shading bands, IBL-tinted ambient lighting, rim lighting, stencil-masked clip-space inverted-hull outlines, and configurable post-gamma posterization.
-- **Shadow Mapping:** Orthographic directional shadow pass with 3x3 Percentage-Closer Filtering (PCF) and dirty-version caching so static imported models are not re-rendered into the shadow map every frame.
+- **Shadow Mapping:** 3-cascade directional Cascaded Shadow Maps (`GL_TEXTURE_2D_ARRAY`, 2048x2048 per cascade with texel snapping and 3x3 PCF) plus dynamic omnidirectional point-light cubemap shadow maps (`GL_TEXTURE_CUBE_MAP`, 20-sample PCF) with dirty-version caching for static scenes.
+- **Transparency & Alpha Blending:** Separate opaque (front-to-back Early-Z) and transparent (back-to-front painter's order) render queues with `GL_BLEND` and double-sided material support.
 - **HDR Post-Processing Pipeline:** Multi-target HDR framebuffer (`COLOR_ATTACHMENT0` scene + `COLOR_ATTACHMENT1` bright pass) with `GL_DEPTH24_STENCIL8` attachment and automatic window resize handling.
+
+---
+
+## Showcase
+
+### Demonstration Video
+
+<video src="showcase/demo.mp4" controls muted loop width="100%"></video>
+
+[Watch / Download 720p Demonstration Video (`showcase/demo.mp4`)](showcase/demo.mp4)
+
+### Visual Style Comparison (Same Scene & Renderer)
+
+| Realistic PBR Mode | Stylized Toon Mode |
+|---|---|
+| ![Realistic PBR Studio (1080p)](showcase/screenshots/realistic_1080p.png) | ![Realistic Scene in Stylized Toon Mode (1080p)](showcase/screenshots/style_comparison_stylized_1080p.png) |
+
+### Stylized Crystal Sanctuary
+
+![Stylized Crystal Sanctuary (1080p)](showcase/screenshots/stylized_1080p.png)
+
+- **4K Captures:** [Realistic PBR Studio (3840x2160)](showcase/screenshots/realistic_4k.png) · [Stylized Crystal Sanctuary (3840x2160)](showcase/screenshots/stylized_4k.png)
 
 ---
 
@@ -21,12 +44,13 @@ A C++20 real-time 3D rasterization renderer built from the ground up on Linux us
 
 Both realistic and stylized scenes execute through `Renderer` across a unified forward pipeline:
 
-1. **Shadow Pass *(cached when static)*:** Renders scene depth from the directional light's perspective into `ShadowMap` (`depth.vert` / `depth.frag`) whenever the scene's shadow version changes (e.g., animated casters or light updates).
-2. **HDR Geometry Pass:** Renders `Scene` items into a floating-point framebuffer (`scene.vert` / `scene.frag`) with tangent-space normal mapping, split-sum IBL (`uIrradianceMap`, `uPrefilterMap`, `uBrdfLUT`), PCF shadows, and bright-pass extraction above `bloomThreshold`. When outlines are enabled, this pass also writes a mask to the stencil buffer.
-3. **Outline Pass *(Stylized mode)*:** Renders front-culled, clip-space extruded geometry (`outline.vert` / `outline.frag`) masked against the stencil buffer so outlines never overwrite mesh interiors.
-4. **Skybox Pass *(Realistic mode)*:** Renders the precomputed HDR environment cubemap (`skybox.vert` / `skybox.frag`) into the HDR framebuffer behind scene geometry.
-5. **Bloom Pass *(Realistic mode)*:** Applies a separable two-pass Gaussian blur (`fullscreen.vert` / `blur.frag`) at quarter resolution using ping-pong framebuffers.
-6. **Post-Processing Pass:** Draws a fullscreen triangle (`fullscreen.vert` / `postprocess.frag`) to the default framebuffer, combining bloom, exposure, ACES tone mapping, sRGB gamma correction, and optional posterization.
+1. **Shadow Passes *(cached when static)*:** Renders 3-cascade directional depth into `ShadowMap` (`depth.vert` / `depth.frag`) and omnidirectional depth for shadow-casting point lights into `PointShadowMap` (`point_depth.vert` / `point_depth.frag`) whenever scene geometry, camera frustum, or light positions change.
+2. **HDR Geometry Pass (Opaque):** Renders opaque `Scene` items front-to-back into a floating-point framebuffer (`scene.vert` / `scene.frag`) with tangent-space normal/metallic-roughness/AO/emissive maps, split-sum IBL (`uIrradianceMap`, `uPrefilterMap`, `uBrdfLUT`), CSM + point-light PCF shadows, and bright-pass extraction above `bloomThreshold`. When outlines are enabled, this pass also writes a mask to the stencil buffer.
+3. **Outline Pass *(Stylized mode)*:** Renders front-culled, clip-space extruded opaque geometry (`outline.vert` / `outline.frag`) masked against the stencil buffer so outlines never overwrite mesh interiors.
+4. **Skybox Pass *(Realistic mode)*:** Renders the precomputed HDR environment cubemap (`skybox.vert` / `skybox.frag`) into the HDR framebuffer behind opaque geometry.
+5. **Transparent Pass:** Renders alpha-blended items back-to-front over opaque geometry and the skybox using `GL_SRC_ALPHA` / `GL_ONE_MINUS_SRC_ALPHA` blending.
+6. **Bloom Pass *(Realistic mode)*:** Applies a separable two-pass Gaussian blur (`fullscreen.vert` / `blur.frag`) at quarter resolution using ping-pong framebuffers.
+7. **Post-Processing Pass:** Draws a fullscreen triangle (`fullscreen.vert` / `postprocess.frag`) to the default framebuffer, combining bloom, exposure, ACES tone mapping, sRGB gamma correction, and optional posterization.
 
 ---
 
@@ -147,6 +171,8 @@ __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
 │       ├── irradiance_convolution.frag  # Diffuse IBL irradiance cubemap convolution
 │       ├── outline.frag                 # Stylized outline fragment shader
 │       ├── outline.vert                 # Clip-space extruded outline vertex shader
+│       ├── point_depth.frag             # Omnidirectional point-light depth fragment shader
+│       ├── point_depth.vert             # Omnidirectional point-light depth vertex shader
 │       ├── postprocess.frag             # Bloom composite, ACES tone mapping, gamma, posterize
 │       ├── prefilter_env.frag           # Specular IBL GGX importance-sampled prefilter
 │       ├── scene.frag                   # Unified PBR + Toon shading, normal maps, IBL, PCF shadows
@@ -172,6 +198,7 @@ __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
         ├── IBL.cpp / .hpp               # Procedural/HDR environment & IBL map baking
         ├── Mesh.cpp / .hpp
         ├── Model.cpp / .hpp
+        ├── PointShadowMap.cpp / .hpp    # Omnidirectional point-light shadow cubemaps
         ├── PostProcessor.cpp / .hpp
         ├── RenderConfig.hpp             # Visual style presets and material parameters
         ├── Renderer.cpp / .hpp          # Render pass orchestration and shadow caching
@@ -254,13 +281,12 @@ Measured in `Release` (`-O3 -DNDEBUG`) on **Intel Xeon E3-1505M v5 @ 2.80GHz** (
 - **Hardware & Graphics Settings:**
   - **CPU:** Intel Xeon E3-1505M v5 @ 2.80 GHz (4 cores / 8 threads)
   - **GPU / Driver:** Mesa Intel HD Graphics P530 (SKL GT2), OpenGL 3.3 Core (Mesa 26.2.2); headless 1080p/4K/video captures rendered offscreen under Xvfb (`llvmpipe` LLVM 22.1.8)
-  - **Settings:** 2048x2048 orthographic PCF shadow map, `GL_RGBA16F` HDR buffer, quarter-resolution 10-pass Gaussian bloom (`Realistic`), stencil-masked clip-space outlines + 3-band cel shading + 10-level posterization (`Stylized`)
+  - **Settings:** 3-cascade 2048x2048 directional CSM + 512x512 point-light shadow cubemaps, `GL_RGBA16F` HDR buffer, quarter-resolution 10-pass Gaussian bloom (`Realistic`), stencil-masked clip-space outlines + 3-band cel shading + 10-level posterization (`Stylized`), back-to-front alpha-blended transparency
 - **Showcase Performance Measurements:**
   - **Hardware GPU (`Mesa Intel HD Graphics P530`, `1153x1254`, 60 frames):**
-    - Realistic PBR Studio: **90.50 FPS** | CPU: **0.40 ms** | GPU: **9.11 ms** | Draws: `65` (`31/35` visible)
-    - Stylized Crystal Sanctuary: **198.86 FPS** | CPU: **0.52 ms** | GPU: **4.19 ms** | Draws: `70` (`24/26` visible)
-  - **Clean Build Verification:** Fresh `cmake -B build_clean -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build_clean -j$(nproc)` compiled all 20 targets cleanly under GCC 16.2.1 (`-Wall -Wextra -Wpedantic`) with zero warnings, and all 7 groups in `test_renderer` passed.
+    - Realistic PBR Studio: **47.36 FPS** | CPU: **1.07 ms** | GPU: **20.86 ms** | Draws: `209` (`32/36` visible)
+    - Stylized Crystal Sanctuary: **83.74 FPS** | CPU: **0.93 ms** | GPU: **12.57 ms** | Draws: `174` (`25/27` visible)
+  - **Clean Build Verification:** Fresh `cmake -B build_clean -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build_clean -j$(nproc)` compiled all targets cleanly under GCC 16.2.1 (`-Wall -Wextra -Wpedantic`) with zero warnings, and all 8 groups in `test_renderer` passed.
 
 ### Current Limitations
-- Directional shadow map covers a single orthographic frustum without cascaded shadow maps (CSM).
-- Transparency / alpha-blended sorting and dynamic point-light shadow maps are not yet implemented.
+- No known limitations within the Milestones 1–8 scope (CSM directional shadows, dynamic point-light cubemap shadows, back-to-front alpha-blended transparency, full PBR texture maps, IBL, and multithreaded scene/culling updates are all implemented). Future optional extensions beyond the roadmap include skeletal animation and screen-space reflections (SSR).

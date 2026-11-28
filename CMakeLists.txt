@@ -33,6 +33,7 @@ add_library(renderer_core STATIC
     src/renderer/Camera.cpp
     src/renderer/Model.cpp
     src/renderer/ShadowMap.cpp
+    src/renderer/PointShadowMap.cpp
     src/renderer/PostProcessor.cpp
     src/renderer/IBL.cpp
     src/renderer/Scene.cpp

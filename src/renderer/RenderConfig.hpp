@@ -112,4 +112,8 @@ struct MaterialParams
     glm::vec3 rimColor = glm::vec3(1.0f, 0.9f, 0.75f);
     float rimStrength = 0.4f;
     glm::vec3 emissive = glm::vec3(0.0f);
+    float opacity = 1.0f;
+    bool doubleSided = false;
+
+    bool isTransparent() const { return opacity < 0.999f; }
 };

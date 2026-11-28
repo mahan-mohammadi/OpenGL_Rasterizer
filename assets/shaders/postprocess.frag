@@ -6,7 +6,7 @@ in vec2 vTexCoord;
 uniform sampler2D uSceneTexture;
 uniform sampler2D uBloomTexture;
 uniform sampler2D uBrightTexture;
-uniform sampler2D uShadowMap;
+uniform sampler2DArray uShadowMap;
 uniform float uExposure;
 uniform int uEnableBloom;
 uniform float uBloomStrength;
@@ -35,8 +35,10 @@ void main()
 
     if (uDebugView == 2)
     {
-        // Shadow map depth inspection
-        float depth = texture(uShadowMap, vTexCoord).r;
+        // Cascaded shadow map depth inspection (cascades 0 | 1 | 2 side by side)
+        int cascade = clamp(int(floor(vTexCoord.x * 3.0)), 0, 2);
+        vec2 subUv = vec2(fract(vTexCoord.x * 3.0), vTexCoord.y);
+        float depth = texture(uShadowMap, vec3(subUv, float(cascade))).r;
         FragColor = vec4(vec3(depth), 1.0);
         return;
     }

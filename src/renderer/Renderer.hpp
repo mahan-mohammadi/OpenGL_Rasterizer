@@ -4,6 +4,7 @@
 #include "Frustum.hpp"
 #include "GLResource.hpp"
 #include "IBL.hpp"
+#include "PointShadowMap.hpp"
 #include "PostProcessor.hpp"
 #include "RenderConfig.hpp"
 #include "Scene.hpp"
@@ -11,8 +12,10 @@
 #include "ShadowMap.hpp"
 #include "ThreadPool.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 struct RenderStats
@@ -27,6 +30,8 @@ struct RenderStats
     double fps = 0.0;
     std::size_t totalItems = 0;
     std::size_t visibleItems = 0;
+    std::size_t opaqueItems = 0;
+    std::size_t transparentItems = 0;
     std::size_t shadowItems = 0;
     std::uint64_t drawCalls = 0;
 };
@@ -34,6 +39,9 @@ struct RenderStats
 class Renderer
 {
 public:
+    static constexpr std::size_t kMaxPointLights = 4;
+    static constexpr float kPointShadowFarPlane = 30.0f;
+
     Renderer(
         int width,
         int height,
@@ -74,19 +82,28 @@ private:
         std::vector<std::size_t>& outIndices
     );
 
-    std::size_t renderShadowPass(
+    std::size_t renderDirectionalCascades(
         const Scene& scene,
-        const glm::mat4& lightSpaceMatrix,
+        const std::array<glm::mat4, ShadowMap::kCascadeCount>& cascadeMatrices,
         int viewportWidth,
         int viewportHeight
     );
 
-    void renderScenePass(
+    std::size_t renderPointShadowPasses(
         const Scene& scene,
+        int viewportWidth,
+        int viewportHeight
+    );
+
+    void renderGeometryPass(
+        const Scene& scene,
+        const std::vector<std::size_t>& indices,
         const glm::mat4& view,
         const glm::mat4& projection,
-        const glm::mat4& lightSpaceMatrix,
-        const RenderConfig& config
+        const std::array<glm::mat4, ShadowMap::kCascadeCount>& cascadeMatrices,
+        const std::array<float, ShadowMap::kCascadeCount>& cascadeSplits,
+        const RenderConfig& config,
+        bool transparentPass
     );
 
     void renderOutlinePass(
@@ -106,11 +123,13 @@ private:
 
     Shader m_sceneShader;
     Shader m_depthShader;
+    Shader m_pointDepthShader;
     Shader m_outlineShader;
     Shader m_blurShader;
     Shader m_postShader;
 
     ShadowMap m_shadowMap;
+    std::array<PointShadowMap, kMaxPointLights> m_pointShadowMaps;
     PostProcessor m_postProcessor;
     IBL m_ibl;
 
@@ -124,10 +143,21 @@ private:
 
     const Scene* m_lastScene = nullptr;
     std::uint64_t m_renderedShadowVersion = 0;
+    glm::mat4 m_lastShadowCameraVP{0.0f};
+    std::array<float, ShadowMap::kCascadeCount> m_cachedCascadeSplits{10.0f, 30.0f, 75.0f};
+    std::array<glm::mat4, ShadowMap::kCascadeCount> m_cachedCascadeMatrices{
+        glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)
+    };
     std::uint64_t m_shadowPassCount = 0;
+
+    std::array<std::uint64_t, kMaxPointLights> m_pointShadowVersion{};
+    std::array<glm::vec3, kMaxPointLights> m_pointShadowLastPos{};
+    std::array<bool, kMaxPointLights> m_pointShadowActive{};
 
     ThreadPool* m_threadPool = nullptr;
     std::vector<std::size_t> m_visibleIndices;
+    std::vector<std::size_t> m_opaqueIndices;
+    std::vector<std::size_t> m_transparentIndices;
     std::vector<std::size_t> m_shadowIndices;
     std::vector<std::vector<std::size_t>> m_cullBuckets;
     std::vector<std::pair<float, std::size_t>> m_sortScratch;

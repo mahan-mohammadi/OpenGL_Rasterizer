@@ -10,33 +10,34 @@ ShadowMap::ShadowMap(unsigned int resolution)
     glGenFramebuffers(1, &framebuffer);
     glGenTextures(1, &depthTextureID);
 
-    glBindTexture(GL_TEXTURE_2D, depthTextureID);
-    glTexImage2D(
-        GL_TEXTURE_2D,
+    glBindTexture(GL_TEXTURE_2D_ARRAY, depthTextureID);
+    glTexImage3D(
+        GL_TEXTURE_2D_ARRAY,
         0,
         GL_DEPTH_COMPONENT24,
         static_cast<GLsizei>(this->resolution),
         static_cast<GLsizei>(this->resolution),
+        static_cast<GLsizei>(kCascadeCount),
         0,
         GL_DEPTH_COMPONENT,
         GL_FLOAT,
         nullptr
     );
 
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
+    glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_BORDER);
 
     const float borderColor[] = {1.0f, 1.0f, 1.0f, 1.0f};
-    glTexParameterfv(GL_TEXTURE_2D, GL_TEXTURE_BORDER_COLOR, borderColor);
+    glTexParameterfv(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BORDER_COLOR, borderColor);
 
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glFramebufferTexture2D(
+    glFramebufferTextureLayer(
         GL_FRAMEBUFFER,
         GL_DEPTH_ATTACHMENT,
-        GL_TEXTURE_2D,
         depthTextureID,
+        0,
         0
     );
 
@@ -46,16 +47,16 @@ ShadowMap::ShadowMap(unsigned int resolution)
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
         glDeleteTextures(1, &depthTextureID);
         glDeleteFramebuffers(1, &framebuffer);
         depthTextureID = 0;
         framebuffer = 0;
-        throw std::runtime_error("Shadow-map framebuffer is incomplete");
+        throw std::runtime_error("Cascaded shadow-map framebuffer is incomplete");
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
 ShadowMap::~ShadowMap()
@@ -71,7 +72,7 @@ ShadowMap::ShadowMap(ShadowMap&& other) noexcept
     : framebuffer(std::exchange(other.framebuffer, 0)),
       depthTextureID(std::exchange(other.depthTextureID, 0)),
       resolution(std::exchange(other.resolution, 0)),
-      lightSpace(other.lightSpace)
+      cascadeLightSpaces(other.cascadeLightSpaces)
 {
 }
 
@@ -87,14 +88,15 @@ ShadowMap& ShadowMap::operator=(ShadowMap&& other) noexcept
         framebuffer = std::exchange(other.framebuffer, 0);
         depthTextureID = std::exchange(other.depthTextureID, 0);
         resolution = std::exchange(other.resolution, 0);
-        lightSpace = other.lightSpace;
+        cascadeLightSpaces = other.cascadeLightSpaces;
     }
     return *this;
 }
 
-void ShadowMap::begin(const glm::mat4& lightSpaceMatrix)
+void ShadowMap::beginCascade(std::size_t cascadeIndex, const glm::mat4& lightSpaceMatrix)
 {
-    lightSpace = lightSpaceMatrix;
+    const std::size_t idx = std::min(cascadeIndex, kCascadeCount - 1);
+    cascadeLightSpaces[idx] = lightSpaceMatrix;
 
     glViewport(
         0,
@@ -104,6 +106,13 @@ void ShadowMap::begin(const glm::mat4& lightSpaceMatrix)
     );
 
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTextureLayer(
+        GL_FRAMEBUFFER,
+        GL_DEPTH_ATTACHMENT,
+        depthTextureID,
+        0,
+        static_cast<GLint>(idx)
+    );
     glClear(GL_DEPTH_BUFFER_BIT);
 }
 
@@ -146,7 +155,7 @@ bool ShadowMap::validate(std::string* outReason) const
     return true;
 }
 
-const glm::mat4& ShadowMap::lightSpaceMatrix() const
+const std::array<glm::mat4, ShadowMap::kCascadeCount>& ShadowMap::cascadeMatrices() const
 {
-    return lightSpace;
+    return cascadeLightSpaces;
 }

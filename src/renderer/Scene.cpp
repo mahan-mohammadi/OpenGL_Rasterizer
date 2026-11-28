@@ -86,6 +86,95 @@ glm::mat4 DirectionalLight::lightSpaceMatrix(unsigned int shadowResolution) cons
     return lightProjection * lightView;
 }
 
+void DirectionalLight::computeCascades(
+    const glm::mat4& cameraView,
+    float fovDegrees,
+    float aspectRatio,
+    float nearPlane,
+    unsigned int shadowResolution,
+    std::array<float, 3>& outSplits,
+    std::array<glm::mat4, 3>& outMatrices
+) const
+{
+    constexpr std::size_t kCascades = 3;
+    constexpr float lambda = 0.65f;
+    const float safeNear = std::max(0.05f, nearPlane);
+    const float safeFar = std::max(safeNear + 5.0f, cascadeMaxDistance);
+    const float safeAspect = (aspectRatio > 0.0f) ? aspectRatio : 1.0f;
+
+    const glm::vec3 dir = glm::normalize(direction);
+    const glm::vec3 up = (std::abs(dir.y) < 0.99f)
+        ? glm::vec3(0.0f, 1.0f, 0.0f)
+        : glm::vec3(0.0f, 0.0f, 1.0f);
+
+    float prevSplit = safeNear;
+    for (std::size_t c = 0; c < kCascades; ++c)
+    {
+        const float p = static_cast<float>(c + 1) / static_cast<float>(kCascades);
+        const float logSplit = safeNear * std::pow(safeFar / safeNear, p);
+        const float uniSplit = safeNear + (safeFar - safeNear) * p;
+        const float splitDist = lambda * logSplit + (1.0f - lambda) * uniSplit;
+        outSplits[c] = splitDist;
+
+        const glm::mat4 sliceProj = glm::perspective(
+            glm::radians(fovDegrees),
+            safeAspect,
+            prevSplit,
+            splitDist
+        );
+        const glm::mat4 invViewProj = glm::inverse(sliceProj * cameraView);
+
+        std::array<glm::vec3, 8> corners{};
+        glm::vec3 center(0.0f);
+        std::size_t idx = 0;
+        for (int x = 0; x < 2; ++x)
+        {
+            for (int y = 0; y < 2; ++y)
+            {
+                for (int z = 0; z < 2; ++z)
+                {
+                    const glm::vec4 pt = invViewProj * glm::vec4(
+                        2.0f * static_cast<float>(x) - 1.0f,
+                        2.0f * static_cast<float>(y) - 1.0f,
+                        2.0f * static_cast<float>(z) - 1.0f,
+                        1.0f
+                    );
+                    corners[idx] = glm::vec3(pt) / pt.w;
+                    center += corners[idx];
+                    ++idx;
+                }
+            }
+        }
+        center /= 8.0f;
+
+        float radius = 0.0f;
+        for (const glm::vec3& corner : corners)
+            radius = std::max(radius, glm::length(corner - center));
+        radius = std::max(2.0f, std::ceil(radius * 16.0f) / 16.0f);
+
+        const float zBackup = std::max(25.0f, radius * 2.0f);
+        const glm::mat4 lightView = glm::lookAt(
+            center - dir * (radius + zBackup),
+            center,
+            up
+        );
+
+        const float texelSize = (2.0f * radius) / static_cast<float>(std::max(1u, shadowResolution));
+        const glm::vec3 centerLight = glm::vec3(lightView * glm::vec4(center, 1.0f));
+        const float snappedX = std::floor(centerLight.x / texelSize) * texelSize;
+        const float snappedY = std::floor(centerLight.y / texelSize) * texelSize;
+
+        const glm::mat4 lightProj = glm::ortho(
+            snappedX - radius, snappedX + radius,
+            snappedY - radius, snappedY + radius,
+            0.1f, radius * 2.0f + zBackup
+        );
+
+        outMatrices[c] = lightProj * lightView;
+        prevSplit = splitDist;
+    }
+}
+
 void Scene::clear()
 {
     m_items.clear();
@@ -103,10 +192,10 @@ void Scene::clear()
 void Scene::addDefaultPointLights(const glm::vec3& center, float scale)
 {
     m_pointLights = {
-        {center + glm::vec3( 2.0f,  1.5f,  2.0f) * scale, {1.0f, 0.25f, 0.18f}, 6.0f * scale},
-        {center + glm::vec3(-2.0f,  1.0f,  1.0f) * scale, {0.2f, 0.45f, 1.0f},  6.0f * scale},
-        {center + glm::vec3( 0.0f,  2.5f, -3.0f) * scale, {0.25f, 1.0f, 0.45f}, 5.0f * scale},
-        {center + glm::vec3( 2.0f, -1.5f, -2.0f) * scale, {1.0f, 0.65f, 0.2f},  5.0f * scale}
+        {center + glm::vec3( 2.0f,  1.5f,  2.0f) * scale, {1.0f, 0.25f, 0.18f}, 6.0f * scale, true},
+        {center + glm::vec3(-2.0f,  1.0f,  1.0f) * scale, {0.2f, 0.45f, 1.0f},  6.0f * scale, false},
+        {center + glm::vec3( 0.0f,  2.5f, -3.0f) * scale, {0.25f, 1.0f, 0.45f}, 5.0f * scale, false},
+        {center + glm::vec3( 2.0f, -1.5f, -2.0f) * scale, {1.0f, 0.65f, 0.2f},  5.0f * scale, false}
     };
 }
 
@@ -292,9 +381,13 @@ void Scene::loadShowcaseRealistic()
     addStatic(plinthLowerMesh, {0.0f, -1.06f, 0.0f}, darkStone, 2.2f);
     addStatic(plinthUpperMesh, {0.0f, -0.80f, 0.0f}, darkStone, 1.5f);
 
-    // Hero brushed-gold sphere + orbiting chrome torus + emissive beacons
+    // Hero brushed-gold sphere + orbiting chrome torus + translucent glass shell + emissive beacons
     MaterialParams brushedGold{{0.96f, 0.78f, 0.38f}, 0.96f, 0.15f, 1.0f};
     addStatic(heroSphereMesh, {0.0f, 0.58f, 0.0f}, brushedGold, 0.92f);
+
+    const Mesh* glassShellMesh = registerMesh(Geometry::createSphere(1.16f, 32, 64));
+    MaterialParams glassShell{{0.78f, 0.92f, 1.0f}, 0.08f, 0.08f, 1.0f, {0.7f, 0.95f, 1.0f}, 0.5f, {0.0f, 0.0f, 0.0f}, 0.28f, true};
+    addStatic(glassShellMesh, {0.0f, 0.58f, 0.0f}, glassShell, 1.2f, false);
 
     {
         RenderItem ring;
@@ -371,12 +464,13 @@ void Scene::loadShowcaseRealistic()
     m_directionalLight.shadowDistance = 14.0f;
     m_directionalLight.shadowNearPlane = 2.0f;
     m_directionalLight.shadowFarPlane = 26.0f;
+    m_directionalLight.cascadeMaxDistance = 42.0f;
 
     m_pointLights = {
-        {{ 2.3f, 1.5f,  2.2f}, {1.0f, 0.65f, 0.35f}, 6.5f},
-        {{-2.4f, 1.4f,  2.0f}, {0.35f, 0.72f, 1.0f}, 6.5f},
-        {{ 0.0f, 3.0f, -3.5f}, {0.95f, 0.88f, 0.78f}, 5.0f},
-        {{ 0.0f, 0.8f,  4.2f}, {0.55f, 0.80f, 1.0f}, 4.0f}
+        {{ 2.3f, 1.5f,  2.2f}, {1.0f, 0.65f, 0.35f}, 6.5f, true},
+        {{-2.4f, 1.4f,  2.0f}, {0.35f, 0.72f, 1.0f}, 6.5f, true},
+        {{ 0.0f, 3.0f, -3.5f}, {0.95f, 0.88f, 0.78f}, 5.0f, false},
+        {{ 0.0f, 0.8f,  4.2f}, {0.55f, 0.80f, 1.0f}, 4.0f, false}
     };
 
     m_suggestedCameraTarget = glm::vec3(0.0f, 0.45f, -0.3f);
@@ -523,6 +617,26 @@ void Scene::loadShowcaseStylized()
         }
     }
 
+    // Translucent cyan energy halo around the hero crystal
+    const Mesh* haloMesh = registerMesh(Geometry::createTorus(1.55f, 0.06f, 48, 20));
+    {
+        RenderItem halo;
+        halo.mesh = haloMesh;
+        halo.basePosition = {0.0f, 1.05f, 0.0f};
+        halo.rotationAxis = glm::normalize(glm::vec3(0.0f, 1.0f, 0.25f));
+        halo.initialAngleDeg = 12.0f;
+        halo.angularSpeedDeg = 15.0f;
+        halo.material = MaterialParams{
+            {0.45f, 0.95f, 1.0f}, 0.05f, 0.12f, 1.0f,
+            {0.8f, 1.0f, 1.0f}, 0.8f, {0.12f, 0.55f, 0.75f}, 0.48f, true
+        };
+        halo.localBounds = BoundingSphere{glm::vec3(0.0f), 1.65f};
+        halo.castsShadow = false;
+        halo.isStatic = false;
+        updateItemTransform(halo, 0.0f);
+        m_items.push_back(halo);
+    }
+
     m_directionalLight.direction = glm::normalize(glm::vec3(-0.55f, -0.78f, -0.30f));
     m_directionalLight.color = glm::vec3(1.0f, 0.95f, 0.86f);
     m_directionalLight.intensity = 1.85f;
@@ -531,12 +645,13 @@ void Scene::loadShowcaseStylized()
     m_directionalLight.shadowDistance = 12.0f;
     m_directionalLight.shadowNearPlane = 2.0f;
     m_directionalLight.shadowFarPlane = 24.0f;
+    m_directionalLight.cascadeMaxDistance = 36.0f;
 
     m_pointLights = {
-        {{ 2.4f, 1.8f,  2.2f}, {1.0f, 0.55f, 0.28f}, 2.8f},
-        {{-2.4f, 1.8f,  2.0f}, {0.32f, 0.82f, 1.0f}, 2.8f},
-        {{ 0.0f, 2.5f, -2.5f}, {0.95f, 0.45f, 0.85f}, 2.2f},
-        {{ 0.0f, 0.9f,  3.2f}, {0.45f, 1.0f, 0.72f}, 2.0f}
+        {{ 2.4f, 1.8f,  2.2f}, {1.0f, 0.55f, 0.28f}, 2.8f, true},
+        {{-2.4f, 1.8f,  2.0f}, {0.32f, 0.82f, 1.0f}, 2.8f, true},
+        {{ 0.0f, 2.5f, -2.5f}, {0.95f, 0.45f, 0.85f}, 2.2f, false},
+        {{ 0.0f, 0.9f,  3.2f}, {0.45f, 1.0f, 0.72f}, 2.0f, false}
     };
 
     m_suggestedCameraTarget = glm::vec3(0.0f, 0.75f, 0.0f);
@@ -657,6 +772,8 @@ void Scene::loadBenchmarkScene(std::size_t objectCount)
     m_suggestedFarPlane = std::max(200.0f, halfSpan * 4.0f);
 
     addDefaultPointLights(glm::vec3(0.0f), 1.5f);
+    for (PointLight& l : m_pointLights)
+        l.castsShadow = false;
     markShadowsDirty();
 }
 

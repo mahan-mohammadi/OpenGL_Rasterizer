@@ -8,6 +8,7 @@
 
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -26,8 +27,19 @@ struct DirectionalLight
     float shadowDistance = 15.0f;
     float shadowNearPlane = 1.0f;
     float shadowFarPlane = 30.0f;
+    float cascadeMaxDistance = 75.0f;
 
     glm::mat4 lightSpaceMatrix(unsigned int shadowResolution = 2048) const;
+
+    void computeCascades(
+        const glm::mat4& cameraView,
+        float fovDegrees,
+        float aspectRatio,
+        float nearPlane,
+        unsigned int shadowResolution,
+        std::array<float, 3>& outSplits,
+        std::array<glm::mat4, 3>& outMatrices
+    ) const;
 };
 
 struct PointLight
@@ -35,6 +47,7 @@ struct PointLight
     glm::vec3 position{0.0f};
     glm::vec3 color{1.0f};
     float intensity = 1.0f;
+    bool castsShadow = false;
 };
 
 struct RenderItem

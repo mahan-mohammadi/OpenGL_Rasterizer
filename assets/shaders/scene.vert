@@ -10,24 +10,24 @@ uniform mat4 uModel;
 uniform mat3 uNormalMatrix;
 uniform mat4 uView;
 uniform mat4 uProjection;
-uniform mat4 uLightSpace;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vTexCoord;
 out vec3 vTangent;
 out vec3 vBitangent;
-out vec4 vLightSpacePos;
+out float vViewDepth;
 
 void main()
 {
     vec4 worldPos = uModel * vec4(aPos, 1.0);
+    vec4 viewPos4 = uView * worldPos;
 
     vWorldPos = worldPos.xyz;
     vNormal = uNormalMatrix * aNormal;
     vTexCoord = aTexCoord;
     vTangent = uNormalMatrix * aTangent;
     vBitangent = uNormalMatrix * aBitangent;
-    vLightSpacePos = uLightSpace * worldPos;
-    gl_Position = uProjection * uView * worldPos;
+    vViewDepth = -viewPos4.z;
+    gl_Position = uProjection * viewPos4;
 }

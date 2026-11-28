@@ -145,6 +145,16 @@ build CMakeFiles/renderer_core.dir/src/renderer/ShadowMap.cpp.o: CXX_COMPILER__r
   OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
   TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
 
+build CMakeFiles/renderer_core.dir/src/renderer/PointShadowMap.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/PointShadowMap.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/PointShadowMap.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
 build CMakeFiles/renderer_core.dir/src/renderer/PostProcessor.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/PostProcessor.cpp || cmake_object_order_depends_target_renderer_core
   CONFIG = Release
   DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
@@ -203,7 +213,7 @@ build CMakeFiles/renderer_core.dir/src/renderer/ThreadPool.cpp.o: CXX_COMPILER__
 #############################################
 # Link the static library librenderer_core.a
 
-build librenderer_core.a: CXX_STATIC_LIBRARY_LINKER__renderer_core_Release CMakeFiles/renderer_core.dir/src/renderer/Shader.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Mesh.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Geometry.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Camera.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Model.cpp.o CMakeFiles/renderer_core.dir/src/renderer/ShadowMap.cpp.o CMakeFiles/renderer_core.dir/src/renderer/PostProcessor.cpp.o CMakeFiles/renderer_core.dir/src/renderer/IBL.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Scene.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Renderer.cpp.o CMakeFiles/renderer_core.dir/src/renderer/ThreadPool.cpp.o || libglad.a
+build librenderer_core.a: CXX_STATIC_LIBRARY_LINKER__renderer_core_Release CMakeFiles/renderer_core.dir/src/renderer/Shader.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Mesh.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Geometry.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Camera.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Model.cpp.o CMakeFiles/renderer_core.dir/src/renderer/ShadowMap.cpp.o CMakeFiles/renderer_core.dir/src/renderer/PointShadowMap.cpp.o CMakeFiles/renderer_core.dir/src/renderer/PostProcessor.cpp.o CMakeFiles/renderer_core.dir/src/renderer/IBL.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Scene.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Renderer.cpp.o CMakeFiles/renderer_core.dir/src/renderer/ThreadPool.cpp.o || libglad.a
   CONFIG = Release
   LANGUAGE_COMPILE_FLAGS = -O3 -DNDEBUG
   OBJECT_DIR = CMakeFiles/renderer_core.dir
