@@ -1,5 +1,3 @@
-
-
 #include "Shader.hpp"
 
 #include <glm/gtc/type_ptr.hpp>
@@ -7,6 +5,7 @@
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#include <utility>
 
 std::string Shader::loadFile(const std::string& path)
 {
@@ -31,6 +30,10 @@ GLuint Shader::compile(
 )
 {
     GLuint shader = glCreateShader(type);
+    if (!shader)
+    {
+        throw std::runtime_error("Failed to create OpenGL shader object");
+    }
 
     const char* sourcePointer = source.c_str();
 
@@ -77,15 +80,23 @@ Shader::Shader(
 
     try
     {
-        vertexShader = compile(
-            GL_VERTEX_SHADER,
-            loadFile(vertexPath)
-        );
+        try
+        {
+            vertexShader = compile(GL_VERTEX_SHADER, loadFile(vertexPath));
+        }
+        catch (const std::exception& e)
+        {
+            throw std::runtime_error("Vertex shader '" + vertexPath + "': " + e.what());
+        }
 
-        fragmentShader = compile(
-            GL_FRAGMENT_SHADER,
-            loadFile(fragmentPath)
-        );
+        try
+        {
+            fragmentShader = compile(GL_FRAGMENT_SHADER, loadFile(fragmentPath));
+        }
+        catch (const std::exception& e)
+        {
+            throw std::runtime_error("Fragment shader '" + fragmentPath + "': " + e.what());
+        }
 
         programID = glCreateProgram();
 
@@ -121,7 +132,7 @@ Shader::Shader(
             );
 
             throw std::runtime_error(
-                "Shader linking failed:\n" + log
+                "Shader linking failed (" + vertexPath + " + " + fragmentPath + "):\n" + log
             );
         }
     }
@@ -152,76 +163,76 @@ Shader::~Shader()
         glDeleteProgram(programID);
 }
 
+Shader::Shader(Shader&& other) noexcept
+    : programID(std::exchange(other.programID, 0)),
+      uniformCache(std::move(other.uniformCache))
+{
+}
+
+Shader& Shader::operator=(Shader&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (programID)
+            glDeleteProgram(programID);
+        programID = std::exchange(other.programID, 0);
+        uniformCache = std::move(other.uniformCache);
+    }
+    return *this;
+}
+
+bool Shader::isValid() const
+{
+    return programID != 0;
+}
+
 void Shader::use() const
 {
     glUseProgram(programID);
 }
 
-void Shader::setInt(
-    const std::string& name,
-    int value
-) const
+GLint Shader::getUniformLocation(std::string_view name) const
 {
-    GLint location = glGetUniformLocation(
-        programID,
-        name.c_str()
-    );
+    if (const auto it = uniformCache.find(name); it != uniformCache.end())
+        return it->second;
 
+    std::string key(name);
+    const GLint location = glGetUniformLocation(programID, key.c_str());
+    uniformCache.emplace(std::move(key), location);
+    return location;
+}
+
+void Shader::setInt(std::string_view name, int value) const
+{
+    const GLint location = getUniformLocation(name);
     if (location != -1)
         glUniform1i(location, value);
 }
 
-void Shader::setFloat(
-    const std::string& name,
-    float value
-) const
+void Shader::setFloat(std::string_view name, float value) const
 {
-    GLint location = glGetUniformLocation(
-        programID,
-        name.c_str()
-    );
-
+    const GLint location = getUniformLocation(name);
     if (location != -1)
         glUniform1f(location, value);
 }
 
-void Shader::setVec3(
-    const std::string& name,
-    const glm::vec3& value
-) const
+void Shader::setVec3(std::string_view name, const glm::vec3& value) const
 {
-    GLint location = glGetUniformLocation(
-        programID,
-        name.c_str()
-    );
-
+    const GLint location = getUniformLocation(name);
     if (location != -1)
-    {
-        glUniform3fv(
-            location,
-            1,
-            glm::value_ptr(value)
-        );
-    }
+        glUniform3fv(location, 1, glm::value_ptr(value));
 }
 
-void Shader::setMat4(
-    const std::string& name,
-    const glm::mat4& matrix
-) const
+void Shader::setMat3(std::string_view name, const glm::mat3& matrix) const
 {
-    GLint location = glGetUniformLocation(
-        programID,
-        name.c_str()
-    );
-
+    const GLint location = getUniformLocation(name);
     if (location != -1)
-    {
-        glUniformMatrix4fv(
-            location,
-            1,
-            GL_FALSE,
-            glm::value_ptr(matrix)
-        );
-    }
+        glUniformMatrix3fv(location, 1, GL_FALSE, glm::value_ptr(matrix));
+}
+
+void Shader::setMat4(std::string_view name, const glm::mat4& matrix) const
+{
+    const GLint location = getUniformLocation(name);
+    if (location != -1)
+        glUniformMatrix4fv(location, 1, GL_FALSE, glm::value_ptr(matrix));
 }

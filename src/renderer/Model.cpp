@@ -17,7 +17,22 @@
 
 Model::Model(const std::string& path)
 {
-    load(path);
+    try
+    {
+        load(path);
+    }
+    catch (...)
+    {
+        if (!textureIDs.empty())
+        {
+            glDeleteTextures(
+                static_cast<GLsizei>(textureIDs.size()),
+                textureIDs.data()
+            );
+            textureIDs.clear();
+        }
+        throw;
+    }
 }
 
 Model::~Model()
@@ -39,6 +54,7 @@ void Model::load(const std::string& path)
         path,
         aiProcess_Triangulate |
         aiProcess_GenSmoothNormals |
+        aiProcess_CalcTangentSpace |
         aiProcess_FlipUVs |
         aiProcess_JoinIdenticalVertices |
         aiProcess_ImproveCacheLocality |
@@ -109,6 +125,18 @@ std::unique_ptr<Mesh> Model::processMesh(
             mesh->mVertices[i].z
         };
 
+        if (!m_hasBounds)
+        {
+            m_boundsMin = vertex.position;
+            m_boundsMax = vertex.position;
+            m_hasBounds = true;
+        }
+        else
+        {
+            m_boundsMin = glm::min(m_boundsMin, vertex.position);
+            m_boundsMax = glm::max(m_boundsMax, vertex.position);
+        }
+
         if (mesh->HasNormals())
         {
             vertex.normal = {
@@ -126,6 +154,20 @@ std::unique_ptr<Mesh> Model::processMesh(
             };
         }
 
+        if (mesh->HasTangentsAndBitangents())
+        {
+            vertex.tangent = {
+                mesh->mTangents[i].x,
+                mesh->mTangents[i].y,
+                mesh->mTangents[i].z
+            };
+            vertex.bitangent = {
+                mesh->mBitangents[i].x,
+                mesh->mBitangents[i].y,
+                mesh->mBitangents[i].z
+            };
+        }
+
         vertices.push_back(vertex);
     }
 
@@ -139,10 +181,17 @@ std::unique_ptr<Mesh> Model::processMesh(
         }
     }
 
+    std::optional<MaterialParams> meshMaterial;
+
     if (mesh->mMaterialIndex < scene->mNumMaterials)
     {
         const aiMaterial* material =
             scene->mMaterials[mesh->mMaterialIndex];
+
+        auto appendTextures = [&](std::vector<Texture>& dst, std::vector<Texture> src)
+        {
+            dst.insert(dst.end(), src.begin(), src.end());
+        };
 
         auto diffuseTextures = loadMaterialTextures(
             material,
@@ -150,31 +199,115 @@ std::unique_ptr<Mesh> Model::processMesh(
             "texture_diffuse",
             scene
         );
+        if (diffuseTextures.empty())
+        {
+            diffuseTextures = loadMaterialTextures(
+                material,
+                aiTextureType_BASE_COLOR,
+                "texture_diffuse",
+                scene
+            );
+        }
+        appendTextures(textures, std::move(diffuseTextures));
 
-        textures.insert(
-            textures.end(),
-            diffuseTextures.begin(),
-            diffuseTextures.end()
-        );
-
-        auto baseColorTextures = loadMaterialTextures(
+        auto normalTextures = loadMaterialTextures(
             material,
-            aiTextureType_BASE_COLOR,
-            "texture_diffuse",
+            aiTextureType_NORMALS,
+            "texture_normal",
             scene
         );
+        if (normalTextures.empty())
+        {
+            normalTextures = loadMaterialTextures(
+                material,
+                aiTextureType_NORMAL_CAMERA,
+                "texture_normal",
+                scene
+            );
+        }
+        appendTextures(textures, std::move(normalTextures));
 
-        textures.insert(
-            textures.end(),
-            baseColorTextures.begin(),
-            baseColorTextures.end()
+        auto mrTextures = loadMaterialTextures(
+            material,
+            aiTextureType_METALNESS,
+            "texture_metallicRoughness",
+            scene
         );
+        if (mrTextures.empty())
+        {
+            mrTextures = loadMaterialTextures(
+                material,
+                aiTextureType_DIFFUSE_ROUGHNESS,
+                "texture_metallicRoughness",
+                scene
+            );
+        }
+        appendTextures(textures, std::move(mrTextures));
+
+        auto aoTextures = loadMaterialTextures(
+            material,
+            aiTextureType_AMBIENT_OCCLUSION,
+            "texture_ao",
+            scene
+        );
+        if (aoTextures.empty())
+        {
+            aoTextures = loadMaterialTextures(
+                material,
+                aiTextureType_LIGHTMAP,
+                "texture_ao",
+                scene
+            );
+        }
+        appendTextures(textures, std::move(aoTextures));
+
+        auto emissiveTextures = loadMaterialTextures(
+            material,
+            aiTextureType_EMISSIVE,
+            "texture_emissive",
+            scene
+        );
+        const bool hasEmissiveTex = !emissiveTextures.empty();
+        appendTextures(textures, std::move(emissiveTextures));
+
+        MaterialParams params;
+        aiColor4D colorFactor(1.0f, 1.0f, 1.0f, 1.0f);
+        if (material->Get(AI_MATKEY_BASE_COLOR, colorFactor) == AI_SUCCESS ||
+            material->Get(AI_MATKEY_COLOR_DIFFUSE, colorFactor) == AI_SUCCESS)
+        {
+            const glm::vec3 color(colorFactor.r, colorFactor.g, colorFactor.b);
+            if (!textures.empty() && glm::dot(color, color) < 1e-4f)
+                params.albedo = glm::vec3(1.0f);
+            else
+                params.albedo = color;
+        }
+        else if (!textures.empty())
+        {
+            params.albedo = glm::vec3(1.0f);
+        }
+
+        float metallic = params.metallic;
+        if (material->Get(AI_MATKEY_METALLIC_FACTOR, metallic) == AI_SUCCESS)
+            params.metallic = std::clamp(metallic, 0.0f, 1.0f);
+
+        float roughness = params.roughness;
+        if (material->Get(AI_MATKEY_ROUGHNESS_FACTOR, roughness) == AI_SUCCESS)
+            params.roughness = std::clamp(roughness, 0.04f, 1.0f);
+
+        aiColor3D emissiveFactor(0.0f, 0.0f, 0.0f);
+        if (material->Get(AI_MATKEY_COLOR_EMISSIVE, emissiveFactor) == AI_SUCCESS)
+            params.emissive = glm::vec3(emissiveFactor.r, emissiveFactor.g, emissiveFactor.b);
+        if (hasEmissiveTex && glm::dot(params.emissive, params.emissive) < 1e-4f)
+            params.emissive = glm::vec3(1.0f);
+
+        meshMaterial = params;
     }
 
     return std::make_unique<Mesh>(
         vertices,
         indices,
-        textures
+        textures,
+        meshMaterial
     );
 }
 
@@ -321,6 +454,12 @@ GLuint Model::loadTexture(const std::filesystem::path& path)
 
     glGenerateMipmap(GL_TEXTURE_2D);
 
+    if (format == GL_RED)
+    {
+        const GLint swizzleMask[] = {GL_RED, GL_RED, GL_RED, GL_ONE};
+        glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swizzleMask);
+    }
+
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameteri(
@@ -438,6 +577,12 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
 
     glGenerateMipmap(GL_TEXTURE_2D);
 
+    if (format == GL_RED)
+    {
+        const GLint swizzleMask[] = {GL_RED, GL_RED, GL_RED, GL_ONE};
+        glTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_RGBA, swizzleMask);
+    }
+
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glTexParameteri(
@@ -465,10 +610,20 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
     return textureID;
 }
 
-void Model::draw(const Shader& shader) const
+void Model::draw(const Shader& shader, bool bindTextures) const
 {
     for (const auto& mesh : meshes)
     {
-        mesh->draw(shader);
+        mesh->draw(shader, bindTextures);
     }
+}
+
+const glm::vec3& Model::boundsMin() const
+{
+    return m_boundsMin;
+}
+
+const glm::vec3& Model::boundsMax() const
+{
+    return m_boundsMax;
 }

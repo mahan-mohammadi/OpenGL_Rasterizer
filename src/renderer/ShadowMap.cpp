@@ -1,9 +1,11 @@
 #include "ShadowMap.hpp"
 
+#include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 ShadowMap::ShadowMap(unsigned int resolution)
-    : resolution(resolution)
+    : resolution(std::max(1u, resolution))
 {
     glGenFramebuffers(1, &framebuffer);
     glGenTextures(1, &depthTextureID);
@@ -12,9 +14,9 @@ ShadowMap::ShadowMap(unsigned int resolution)
     glTexImage2D(
         GL_TEXTURE_2D,
         0,
-        GL_DEPTH_COMPONENT,
-        static_cast<GLsizei>(resolution),
-        static_cast<GLsizei>(resolution),
+        GL_DEPTH_COMPONENT24,
+        static_cast<GLsizei>(this->resolution),
+        static_cast<GLsizei>(this->resolution),
         0,
         GL_DEPTH_COMPONENT,
         GL_FLOAT,
@@ -44,6 +46,11 @@ ShadowMap::ShadowMap(unsigned int resolution)
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glDeleteTextures(1, &depthTextureID);
+        glDeleteFramebuffers(1, &framebuffer);
+        depthTextureID = 0;
+        framebuffer = 0;
         throw std::runtime_error("Shadow-map framebuffer is incomplete");
     }
 
@@ -58,6 +65,31 @@ ShadowMap::~ShadowMap()
 
     if (framebuffer)
         glDeleteFramebuffers(1, &framebuffer);
+}
+
+ShadowMap::ShadowMap(ShadowMap&& other) noexcept
+    : framebuffer(std::exchange(other.framebuffer, 0)),
+      depthTextureID(std::exchange(other.depthTextureID, 0)),
+      resolution(std::exchange(other.resolution, 0)),
+      lightSpace(other.lightSpace)
+{
+}
+
+ShadowMap& ShadowMap::operator=(ShadowMap&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (depthTextureID)
+            glDeleteTextures(1, &depthTextureID);
+        if (framebuffer)
+            glDeleteFramebuffers(1, &framebuffer);
+
+        framebuffer = std::exchange(other.framebuffer, 0);
+        depthTextureID = std::exchange(other.depthTextureID, 0);
+        resolution = std::exchange(other.resolution, 0);
+        lightSpace = other.lightSpace;
+    }
+    return *this;
 }
 
 void ShadowMap::begin(const glm::mat4& lightSpaceMatrix)
@@ -84,6 +116,34 @@ void ShadowMap::end(int viewportWidth, int viewportHeight) const
 GLuint ShadowMap::depthTexture() const
 {
     return depthTextureID;
+}
+
+unsigned int ShadowMap::getResolution() const
+{
+    return resolution;
+}
+
+bool ShadowMap::validate(std::string* outReason) const
+{
+    if (framebuffer == 0 || depthTextureID == 0 || resolution == 0)
+    {
+        if (outReason)
+            *outReason = "ShadowMap has invalid GL handles or zero resolution";
+        return false;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    if (status != GL_FRAMEBUFFER_COMPLETE)
+    {
+        if (outReason)
+            *outReason = "ShadowMap framebuffer incomplete (status=" + std::to_string(status) + ")";
+        return false;
+    }
+
+    return true;
 }
 
 const glm::mat4& ShadowMap::lightSpaceMatrix() const

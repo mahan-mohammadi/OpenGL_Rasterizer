@@ -1,8 +1,11 @@
 #pragma once
 
+#include "RenderConfig.hpp"
+
 #include <glad/gl.h>
 #include <glm/glm.hpp>
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,15 +32,18 @@ public:
     Mesh(
         const std::vector<Vertex>& vertices,
         const std::vector<unsigned int>& indices,
-        const std::vector<Texture>& textures
+        const std::vector<Texture>& textures,
+        std::optional<MaterialParams> material = std::nullopt
     );
 
     ~Mesh();
 
     Mesh(const Mesh&) = delete;
     Mesh& operator=(const Mesh&) = delete;
+    Mesh(Mesh&& other) noexcept;
+    Mesh& operator=(Mesh&& other) noexcept;
 
-    void draw(const Shader& shader) const;
+    void draw(const Shader& shader, bool bindTextures = true) const;
 
 private:
     GLuint VAO = 0;
@@ -47,4 +53,5 @@ private:
     GLsizei indexCount = 0;
 
     std::vector<Texture> textures;
+    std::optional<MaterialParams> material;
 };

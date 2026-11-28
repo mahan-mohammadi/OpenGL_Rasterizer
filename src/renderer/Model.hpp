@@ -4,6 +4,7 @@
 
 #include "Mesh.hpp"
 
+#include <glm/glm.hpp>
 #include <assimp/scene.h>
 
 #include <filesystem>
@@ -22,8 +23,13 @@ public:
 
     Model(const Model&) = delete;
     Model& operator=(const Model&) = delete;
+    Model(Model&&) noexcept = default;
+    Model& operator=(Model&&) noexcept = default;
 
-    void draw(const Shader& shader) const;
+    void draw(const Shader& shader, bool bindTextures = true) const;
+
+    const glm::vec3& boundsMin() const;
+    const glm::vec3& boundsMax() const;
 
 private:
     std::filesystem::path directory;
@@ -32,6 +38,10 @@ private:
     std::vector<GLuint> textureIDs;
 
     std::unordered_map<std::string, GLuint> textureCache;
+
+    glm::vec3 m_boundsMin{0.0f};
+    glm::vec3 m_boundsMax{0.0f};
+    bool m_hasBounds = false;
 
     void load(const std::string& path);
 

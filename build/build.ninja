@@ -12,7 +12,7 @@
 
 # =============================================================================
 # Project: OpenGLRenderer
-# Configurations: 
+# Configurations: Release
 # =============================================================================
 
 #############################################
@@ -20,6 +20,11 @@
 
 ninja_required_version = 1.5
 
+
+#############################################
+# Set configuration variable for custom commands.
+
+CONFIGURATION = Release
 # =============================================================================
 # Include auxiliary files.
 
@@ -44,8 +49,10 @@ cmake_ninja_workdir = /home/mahan/OpenGLRenderer/build/
 
 build cmake_object_order_depends_target_glad: phony || .
 
-build CMakeFiles/glad.dir/external/glad/src/gl.c.o: C_COMPILER__glad_unscanned_ /home/mahan/OpenGLRenderer/external/glad/src/gl.c || cmake_object_order_depends_target_glad
+build CMakeFiles/glad.dir/external/glad/src/gl.c.o: C_COMPILER__glad_unscanned_Release /home/mahan/OpenGLRenderer/external/glad/src/gl.c || cmake_object_order_depends_target_glad
+  CONFIG = Release
   DEP_FILE = CMakeFiles/glad.dir/external/glad/src/gl.c.o.d
+  FLAGS = -O3 -DNDEBUG
   INCLUDES = -I/home/mahan/OpenGLRenderer/external/glad/include
   OBJECT_DIR = CMakeFiles/glad.dir
   OBJECT_FILE_DIR = CMakeFiles/glad.dir/external/glad/src
@@ -59,7 +66,9 @@ build CMakeFiles/glad.dir/external/glad/src/gl.c.o: C_COMPILER__glad_unscanned_ 
 #############################################
 # Link the static library libglad.a
 
-build libglad.a: C_STATIC_LIBRARY_LINKER__glad_ CMakeFiles/glad.dir/external/glad/src/gl.c.o
+build libglad.a: C_STATIC_LIBRARY_LINKER__glad_Release CMakeFiles/glad.dir/external/glad/src/gl.c.o
+  CONFIG = Release
+  LANGUAGE_COMPILE_FLAGS = -O3 -DNDEBUG
   OBJECT_DIR = CMakeFiles/glad.dir
   POST_BUILD = :
   PRE_LINK = :
@@ -68,75 +77,159 @@ build libglad.a: C_STATIC_LIBRARY_LINKER__glad_ CMakeFiles/glad.dir/external/gla
   TARGET_SUPPORT_DIR = CMakeFiles/glad.dir
 
 # =============================================================================
+# Object build statements for STATIC_LIBRARY target renderer_core
+
+
+#############################################
+# Order-only phony target for renderer_core
+
+build cmake_object_order_depends_target_renderer_core: phony || cmake_object_order_depends_target_glad
+
+build CMakeFiles/renderer_core.dir/src/renderer/Shader.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/Shader.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/Shader.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/Mesh.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/Mesh.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/Mesh.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/Geometry.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/Geometry.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/Geometry.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/Camera.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/Camera.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/Camera.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/Model.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/Model.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/Model.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/ShadowMap.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/ShadowMap.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/ShadowMap.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/PostProcessor.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/PostProcessor.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/PostProcessor.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/IBL.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/IBL.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/IBL.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/Scene.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/Scene.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/Scene.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/Renderer.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/Renderer.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/Renderer.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+build CMakeFiles/renderer_core.dir/src/renderer/ThreadPool.cpp.o: CXX_COMPILER__renderer_core_unscanned_Release /home/mahan/OpenGLRenderer/src/renderer/ThreadPool.cpp || cmake_object_order_depends_target_renderer_core
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/renderer_core.dir/src/renderer/ThreadPool.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  OBJECT_FILE_DIR = CMakeFiles/renderer_core.dir/src/renderer
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+
+# =============================================================================
+# Link build statements for STATIC_LIBRARY target renderer_core
+
+
+#############################################
+# Link the static library librenderer_core.a
+
+build librenderer_core.a: CXX_STATIC_LIBRARY_LINKER__renderer_core_Release CMakeFiles/renderer_core.dir/src/renderer/Shader.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Mesh.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Geometry.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Camera.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Model.cpp.o CMakeFiles/renderer_core.dir/src/renderer/ShadowMap.cpp.o CMakeFiles/renderer_core.dir/src/renderer/PostProcessor.cpp.o CMakeFiles/renderer_core.dir/src/renderer/IBL.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Scene.cpp.o CMakeFiles/renderer_core.dir/src/renderer/Renderer.cpp.o CMakeFiles/renderer_core.dir/src/renderer/ThreadPool.cpp.o || libglad.a
+  CONFIG = Release
+  LANGUAGE_COMPILE_FLAGS = -O3 -DNDEBUG
+  OBJECT_DIR = CMakeFiles/renderer_core.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = librenderer_core.a
+  TARGET_PDB = renderer_core.a.dbg
+  TARGET_SUPPORT_DIR = CMakeFiles/renderer_core.dir
+
+# =============================================================================
 # Object build statements for EXECUTABLE target renderer
 
 
 #############################################
 # Order-only phony target for renderer
 
-build cmake_object_order_depends_target_renderer: phony || cmake_object_order_depends_target_glad
+build cmake_object_order_depends_target_renderer: phony || cmake_object_order_depends_target_glad cmake_object_order_depends_target_renderer_core
 
-build CMakeFiles/renderer.dir/src/main.cpp.o: CXX_COMPILER__renderer_unscanned_ /home/mahan/OpenGLRenderer/src/main.cpp || cmake_object_order_depends_target_renderer
+build CMakeFiles/renderer.dir/src/main.cpp.o: CXX_COMPILER__renderer_unscanned_Release /home/mahan/OpenGLRenderer/src/main.cpp || cmake_object_order_depends_target_renderer
+  CONFIG = Release
   DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
   DEP_FILE = CMakeFiles/renderer.dir/src/main.cpp.o.d
-  FLAGS = -std=c++20 -Wall -Wextra -Wpedantic
-  INCLUDES = -I/usr/include/stb -I/home/mahan/OpenGLRenderer/external/glad/include
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
   OBJECT_DIR = CMakeFiles/renderer.dir
   OBJECT_FILE_DIR = CMakeFiles/renderer.dir/src
-  TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
-
-build CMakeFiles/renderer.dir/src/renderer/Shader.cpp.o: CXX_COMPILER__renderer_unscanned_ /home/mahan/OpenGLRenderer/src/renderer/Shader.cpp || cmake_object_order_depends_target_renderer
-  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
-  DEP_FILE = CMakeFiles/renderer.dir/src/renderer/Shader.cpp.o.d
-  FLAGS = -std=c++20 -Wall -Wextra -Wpedantic
-  INCLUDES = -I/usr/include/stb -I/home/mahan/OpenGLRenderer/external/glad/include
-  OBJECT_DIR = CMakeFiles/renderer.dir
-  OBJECT_FILE_DIR = CMakeFiles/renderer.dir/src/renderer
-  TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
-
-build CMakeFiles/renderer.dir/src/renderer/Mesh.cpp.o: CXX_COMPILER__renderer_unscanned_ /home/mahan/OpenGLRenderer/src/renderer/Mesh.cpp || cmake_object_order_depends_target_renderer
-  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
-  DEP_FILE = CMakeFiles/renderer.dir/src/renderer/Mesh.cpp.o.d
-  FLAGS = -std=c++20 -Wall -Wextra -Wpedantic
-  INCLUDES = -I/usr/include/stb -I/home/mahan/OpenGLRenderer/external/glad/include
-  OBJECT_DIR = CMakeFiles/renderer.dir
-  OBJECT_FILE_DIR = CMakeFiles/renderer.dir/src/renderer
-  TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
-
-build CMakeFiles/renderer.dir/src/renderer/Camera.cpp.o: CXX_COMPILER__renderer_unscanned_ /home/mahan/OpenGLRenderer/src/renderer/Camera.cpp || cmake_object_order_depends_target_renderer
-  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
-  DEP_FILE = CMakeFiles/renderer.dir/src/renderer/Camera.cpp.o.d
-  FLAGS = -std=c++20 -Wall -Wextra -Wpedantic
-  INCLUDES = -I/usr/include/stb -I/home/mahan/OpenGLRenderer/external/glad/include
-  OBJECT_DIR = CMakeFiles/renderer.dir
-  OBJECT_FILE_DIR = CMakeFiles/renderer.dir/src/renderer
-  TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
-
-build CMakeFiles/renderer.dir/src/renderer/Model.cpp.o: CXX_COMPILER__renderer_unscanned_ /home/mahan/OpenGLRenderer/src/renderer/Model.cpp || cmake_object_order_depends_target_renderer
-  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
-  DEP_FILE = CMakeFiles/renderer.dir/src/renderer/Model.cpp.o.d
-  FLAGS = -std=c++20 -Wall -Wextra -Wpedantic
-  INCLUDES = -I/usr/include/stb -I/home/mahan/OpenGLRenderer/external/glad/include
-  OBJECT_DIR = CMakeFiles/renderer.dir
-  OBJECT_FILE_DIR = CMakeFiles/renderer.dir/src/renderer
-  TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
-
-build CMakeFiles/renderer.dir/src/renderer/ShadowMap.cpp.o: CXX_COMPILER__renderer_unscanned_ /home/mahan/OpenGLRenderer/src/renderer/ShadowMap.cpp || cmake_object_order_depends_target_renderer
-  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
-  DEP_FILE = CMakeFiles/renderer.dir/src/renderer/ShadowMap.cpp.o.d
-  FLAGS = -std=c++20 -Wall -Wextra -Wpedantic
-  INCLUDES = -I/usr/include/stb -I/home/mahan/OpenGLRenderer/external/glad/include
-  OBJECT_DIR = CMakeFiles/renderer.dir
-  OBJECT_FILE_DIR = CMakeFiles/renderer.dir/src/renderer
-  TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
-
-build CMakeFiles/renderer.dir/src/renderer/PostProcessor.cpp.o: CXX_COMPILER__renderer_unscanned_ /home/mahan/OpenGLRenderer/src/renderer/PostProcessor.cpp || cmake_object_order_depends_target_renderer
-  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
-  DEP_FILE = CMakeFiles/renderer.dir/src/renderer/PostProcessor.cpp.o.d
-  FLAGS = -std=c++20 -Wall -Wextra -Wpedantic
-  INCLUDES = -I/usr/include/stb -I/home/mahan/OpenGLRenderer/external/glad/include
-  OBJECT_DIR = CMakeFiles/renderer.dir
-  OBJECT_FILE_DIR = CMakeFiles/renderer.dir/src/renderer
   TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
 
 
@@ -147,16 +240,98 @@ build CMakeFiles/renderer.dir/src/renderer/PostProcessor.cpp.o: CXX_COMPILER__re
 #############################################
 # Link the executable renderer
 
-build renderer: CXX_EXECUTABLE_LINKER__renderer_ CMakeFiles/renderer.dir/src/main.cpp.o CMakeFiles/renderer.dir/src/renderer/Shader.cpp.o CMakeFiles/renderer.dir/src/renderer/Mesh.cpp.o CMakeFiles/renderer.dir/src/renderer/Camera.cpp.o CMakeFiles/renderer.dir/src/renderer/Model.cpp.o CMakeFiles/renderer.dir/src/renderer/ShadowMap.cpp.o CMakeFiles/renderer.dir/src/renderer/PostProcessor.cpp.o | /usr/lib/libglfw.so.3.5 libglad.a /usr/lib/libassimp.so.6.0.6 /usr/lib/libz.so || libglad.a
+build renderer: CXX_EXECUTABLE_LINKER__renderer_Release CMakeFiles/renderer.dir/src/main.cpp.o | librenderer_core.a /usr/lib/libglfw.so.3.5 libglad.a /usr/lib/libassimp.so.6.0.6 /usr/lib/libz.so || libglad.a librenderer_core.a
+  CONFIG = Release
   DEP_FILE = CMakeFiles/renderer.dir/link.d
+  FLAGS = -O3 -DNDEBUG
   LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/renderer.dir/link.d
-  LINK_LIBRARIES = /usr/lib/libglfw.so.3.5  libglad.a  /usr/lib/libassimp.so.6.0.6  -ldl  /usr/lib/libz.so  -lrt
+  LINK_LIBRARIES = librenderer_core.a  /usr/lib/libglfw.so.3.5  libglad.a  -ldl  /usr/lib/libassimp.so.6.0.6  /usr/lib/libz.so  -lrt
   OBJECT_DIR = CMakeFiles/renderer.dir
   POST_BUILD = :
   PRE_LINK = :
   TARGET_FILE = renderer
   TARGET_PDB = renderer.dbg
   TARGET_SUPPORT_DIR = CMakeFiles/renderer.dir
+
+# =============================================================================
+# Object build statements for EXECUTABLE target bench_multithreading
+
+
+#############################################
+# Order-only phony target for bench_multithreading
+
+build cmake_object_order_depends_target_bench_multithreading: phony || cmake_object_order_depends_target_glad cmake_object_order_depends_target_renderer_core
+
+build CMakeFiles/bench_multithreading.dir/src/bench_multithreading.cpp.o: CXX_COMPILER__bench_multithreading_unscanned_Release /home/mahan/OpenGLRenderer/src/bench_multithreading.cpp || cmake_object_order_depends_target_bench_multithreading
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/bench_multithreading.dir/src/bench_multithreading.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/bench_multithreading.dir
+  OBJECT_FILE_DIR = CMakeFiles/bench_multithreading.dir/src
+  TARGET_SUPPORT_DIR = CMakeFiles/bench_multithreading.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target bench_multithreading
+
+
+#############################################
+# Link the executable bench_multithreading
+
+build bench_multithreading: CXX_EXECUTABLE_LINKER__bench_multithreading_Release CMakeFiles/bench_multithreading.dir/src/bench_multithreading.cpp.o | librenderer_core.a /usr/lib/libglfw.so.3.5 libglad.a /usr/lib/libassimp.so.6.0.6 /usr/lib/libz.so || libglad.a librenderer_core.a
+  CONFIG = Release
+  DEP_FILE = CMakeFiles/bench_multithreading.dir/link.d
+  FLAGS = -O3 -DNDEBUG
+  LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/bench_multithreading.dir/link.d
+  LINK_LIBRARIES = librenderer_core.a  /usr/lib/libglfw.so.3.5  libglad.a  -ldl  /usr/lib/libassimp.so.6.0.6  /usr/lib/libz.so  -lrt
+  OBJECT_DIR = CMakeFiles/bench_multithreading.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = bench_multithreading
+  TARGET_PDB = bench_multithreading.dbg
+  TARGET_SUPPORT_DIR = CMakeFiles/bench_multithreading.dir
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_renderer
+
+
+#############################################
+# Order-only phony target for test_renderer
+
+build cmake_object_order_depends_target_test_renderer: phony || cmake_object_order_depends_target_glad cmake_object_order_depends_target_renderer_core
+
+build CMakeFiles/test_renderer.dir/src/test_renderer.cpp.o: CXX_COMPILER__test_renderer_unscanned_Release /home/mahan/OpenGLRenderer/src/test_renderer.cpp || cmake_object_order_depends_target_test_renderer
+  CONFIG = Release
+  DEFINES = -DRENDERER_ASSET_DIR=\"/home/mahan/OpenGLRenderer/assets\"
+  DEP_FILE = CMakeFiles/test_renderer.dir/src/test_renderer.cpp.o.d
+  FLAGS = -O3 -DNDEBUG -std=c++20 -Wall -Wextra -Wpedantic
+  INCLUDES = -I/home/mahan/OpenGLRenderer/src -I/home/mahan/OpenGLRenderer/external/glad/include -isystem /usr/include/stb
+  OBJECT_DIR = CMakeFiles/test_renderer.dir
+  OBJECT_FILE_DIR = CMakeFiles/test_renderer.dir/src
+  TARGET_SUPPORT_DIR = CMakeFiles/test_renderer.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_renderer
+
+
+#############################################
+# Link the executable test_renderer
+
+build test_renderer: CXX_EXECUTABLE_LINKER__test_renderer_Release CMakeFiles/test_renderer.dir/src/test_renderer.cpp.o | librenderer_core.a /usr/lib/libglfw.so.3.5 libglad.a /usr/lib/libassimp.so.6.0.6 /usr/lib/libz.so || libglad.a librenderer_core.a
+  CONFIG = Release
+  DEP_FILE = CMakeFiles/test_renderer.dir/link.d
+  FLAGS = -O3 -DNDEBUG
+  LINK_FLAGS = -Wl,--dependency-file=CMakeFiles/test_renderer.dir/link.d
+  LINK_LIBRARIES = librenderer_core.a  /usr/lib/libglfw.so.3.5  libglad.a  -ldl  /usr/lib/libassimp.so.6.0.6  /usr/lib/libz.so  -lrt
+  OBJECT_DIR = CMakeFiles/test_renderer.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = test_renderer
+  TARGET_PDB = test_renderer.dbg
+  TARGET_SUPPORT_DIR = CMakeFiles/test_renderer.dir
 
 
 #############################################
@@ -187,6 +362,8 @@ build rebuild_cache: phony CMakeFiles/rebuild_cache.util
 
 build glad: phony libglad.a
 
+build renderer_core: phony librenderer_core.a
+
 # =============================================================================
 # Folder targets.
 
@@ -195,7 +372,7 @@ build glad: phony libglad.a
 #############################################
 # Folder: /home/mahan/OpenGLRenderer/build
 
-build all: phony libglad.a renderer
+build all: phony libglad.a librenderer_core.a renderer bench_multithreading test_renderer
 
 # =============================================================================
 # Built-in targets

@@ -5,11 +5,14 @@ in vec2 vTexCoord;
 
 uniform sampler2D uSceneTexture;
 uniform sampler2D uBloomTexture;
+uniform sampler2D uBrightTexture;
+uniform sampler2D uShadowMap;
 uniform float uExposure;
 uniform int uEnableBloom;
 uniform float uBloomStrength;
 uniform int uEnablePosterize;
 uniform float uPosterizeLevels;
+uniform int uDebugView;
 
 vec3 acesToneMap(vec3 x)
 {
@@ -23,6 +26,39 @@ vec3 acesToneMap(vec3 x)
 
 void main()
 {
+    if (uDebugView == 1)
+    {
+        // Normal visualization (already encoded in [0, 1])
+        FragColor = vec4(texture(uSceneTexture, vTexCoord).rgb, 1.0);
+        return;
+    }
+
+    if (uDebugView == 2)
+    {
+        // Shadow map depth inspection
+        float depth = texture(uShadowMap, vTexCoord).r;
+        FragColor = vec4(vec3(depth), 1.0);
+        return;
+    }
+
+    if (uDebugView == 3)
+    {
+        // HDR color buffer inspection (exposed without bloom, ACES, or posterize)
+        vec3 hdrRaw = texture(uSceneTexture, vTexCoord).rgb * uExposure;
+        vec3 display = pow(clamp(hdrRaw, 0.0, 1.0), vec3(1.0 / 2.2));
+        FragColor = vec4(display, 1.0);
+        return;
+    }
+
+    if (uDebugView == 4)
+    {
+        // Bloom bright-pass buffer inspection
+        vec3 bright = texture(uBrightTexture, vTexCoord).rgb;
+        vec3 display = pow(clamp(bright, 0.0, 1.0), vec3(1.0 / 2.2));
+        FragColor = vec4(display, 1.0);
+        return;
+    }
+
     vec3 hdrColor = texture(uSceneTexture, vTexCoord).rgb;
 
     if (uEnableBloom != 0)
@@ -30,7 +66,8 @@ void main()
         vec3 bloomColor = texture(uBloomTexture, vTexCoord).rgb;
         hdrColor = mix(hdrColor, bloomColor, uBloomStrength);
     }
-vec3 mapped = acesToneMap(hdrColor * uExposure);
+
+    vec3 mapped = acesToneMap(hdrColor * uExposure);
     mapped = pow(mapped, vec3(1.0 / 2.2));
 
     if (uEnablePosterize != 0)

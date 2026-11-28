@@ -9,7 +9,9 @@ enum class CameraMovement
     Forward,
     Backward,
     Left,
-    Right
+    Right,
+    Up,
+    Down
 };
 
 class Camera
@@ -20,10 +22,16 @@ public:
     );
 
     glm::mat4 getViewMatrix() const;
+    glm::mat4 getProjectionMatrix(
+        float aspectRatio,
+        float nearPlane = 0.1f,
+        float farPlane = 200.0f
+    ) const;
 
     void processKeyboard(
         CameraMovement direction,
-        float deltaTime
+        float deltaTime,
+        float speedMultiplier = 1.0f
     );
 
     void processMouseMovement(
@@ -32,6 +40,9 @@ public:
     );
 
     void processMouseScroll(float yOffset);
+
+    void lookAt(const glm::vec3& eye, const glm::vec3& target);
+    void setMovementSpeed(float speed);
 
     float getZoom() const;
 

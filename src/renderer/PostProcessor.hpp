@@ -1,9 +1,10 @@
-
 #pragma once
 
 #include <glad/gl.h>
 #include "RenderConfig.hpp"
 #include "Shader.hpp"
+
+#include <string>
 
 class PostProcessor {
 public:
@@ -12,10 +13,21 @@ public:
 
     PostProcessor(const PostProcessor&) = delete;
     PostProcessor& operator=(const PostProcessor&) = delete;
+    PostProcessor(PostProcessor&& other) noexcept;
+    PostProcessor& operator=(PostProcessor&& other) noexcept;
 
     void resize(int width, int height);
     void beginScenePass() const;
-    void endScenePassAndRender(const RenderConfig& config, const Shader& blurShader, const Shader& postShader) const;
+    void endScenePassAndRender(
+        const RenderConfig& config,
+        const Shader& blurShader,
+        const Shader& postShader,
+        GLuint shadowDepthTexture = 0
+    ) const;
+
+    int width() const { return m_width; }
+    int height() const { return m_height; }
+    bool validate(std::string* outReason = nullptr) const;
 
 private:
     void createResources();
@@ -23,6 +35,8 @@ private:
 
     int m_width = 0;
     int m_height = 0;
+    int m_bloomWidth = 0;
+    int m_bloomHeight = 0;
 
     GLuint m_hdrFbo = 0;
     GLuint m_colorBuffers[2] = {0, 0};

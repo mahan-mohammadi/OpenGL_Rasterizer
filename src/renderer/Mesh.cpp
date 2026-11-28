@@ -2,13 +2,16 @@
 #include "Shader.hpp"
 
 #include <cstddef>
+#include <utility>
 
 Mesh::Mesh(
     const std::vector<Vertex>& vertices,
     const std::vector<unsigned int>& indices,
-    const std::vector<Texture>& textures
+    const std::vector<Texture>& textures,
+    std::optional<MaterialParams> material
 )
-    : textures(textures)
+    : textures(textures),
+      material(material)
 {
     indexCount = static_cast<GLsizei>(indices.size());
 
@@ -84,36 +87,107 @@ Mesh::~Mesh()
         glDeleteBuffers(1, &EBO);
 }
 
-void Mesh::draw(const Shader& shader) const
+Mesh::Mesh(Mesh&& other) noexcept
+    : VAO(std::exchange(other.VAO, 0)),
+      VBO(std::exchange(other.VBO, 0)),
+      EBO(std::exchange(other.EBO, 0)),
+      indexCount(std::exchange(other.indexCount, 0)),
+      textures(std::move(other.textures)),
+      material(other.material)
+{
+}
+
+Mesh& Mesh::operator=(Mesh&& other) noexcept
+{
+    if (this != &other)
+    {
+        if (VAO)
+            glDeleteVertexArrays(1, &VAO);
+        if (VBO)
+            glDeleteBuffers(1, &VBO);
+        if (EBO)
+            glDeleteBuffers(1, &EBO);
+
+        VAO = std::exchange(other.VAO, 0);
+        VBO = std::exchange(other.VBO, 0);
+        EBO = std::exchange(other.EBO, 0);
+        indexCount = std::exchange(other.indexCount, 0);
+        textures = std::move(other.textures);
+        material = other.material;
+    }
+    return *this;
+}
+
+void Mesh::draw(const Shader& shader, bool bindTextures) const
 {
     bool hasDiffuseTexture = false;
     bool hasNormalMap = false;
+    bool hasMetallicRoughnessMap = false;
+    bool hasAOMap = false;
+    bool hasEmissiveMap = false;
 
-    // Keep material textures on units 0 and 1.
-    // The shadow map uses unit 4.
-    for (const Texture& texture : textures)
+    if (bindTextures)
     {
-        if (texture.type == "texture_diffuse" ||
-            texture.type == "texture_baseColor")
+        if (material.has_value())
         {
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, texture.id);
-
-            shader.setInt("texture_diffuse1", 0);
-            hasDiffuseTexture = true;
+            shader.setVec3("uAlbedo", material->albedo);
+            shader.setFloat("uMetallic", material->metallic);
+            shader.setFloat("uRoughness", material->roughness);
+            shader.setFloat("uAO", material->ao);
+            shader.setVec3("uEmissive", material->emissive);
+            shader.setVec3("uRimColor", material->rimColor);
+            shader.setFloat("uRimStrength", material->rimStrength);
         }
-        else if (texture.type == "texture_normal")
+
+        // Texture unit layout:
+        // 0: Albedo, 1: Normal, 2: MetallicRoughness, 3: AO,
+        // 4: ShadowMap, 5..7: IBL, 8: Emissive
+        for (const Texture& texture : textures)
         {
-            glActiveTexture(GL_TEXTURE1);
-            glBindTexture(GL_TEXTURE_2D, texture.id);
-
-            shader.setInt("texture_normal1", 1);
-            hasNormalMap = true;
+            if (texture.type == "texture_diffuse" ||
+                texture.type == "texture_baseColor")
+            {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, texture.id);
+                shader.setInt("uAlbedoMap", 0);
+                hasDiffuseTexture = true;
+            }
+            else if (texture.type == "texture_normal")
+            {
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_2D, texture.id);
+                shader.setInt("uNormalMap", 1);
+                hasNormalMap = true;
+            }
+            else if (texture.type == "texture_metallicRoughness")
+            {
+                glActiveTexture(GL_TEXTURE2);
+                glBindTexture(GL_TEXTURE_2D, texture.id);
+                shader.setInt("uMetallicRoughnessMap", 2);
+                hasMetallicRoughnessMap = true;
+            }
+            else if (texture.type == "texture_ao")
+            {
+                glActiveTexture(GL_TEXTURE3);
+                glBindTexture(GL_TEXTURE_2D, texture.id);
+                shader.setInt("uAOMap", 3);
+                hasAOMap = true;
+            }
+            else if (texture.type == "texture_emissive")
+            {
+                glActiveTexture(GL_TEXTURE8);
+                glBindTexture(GL_TEXTURE_2D, texture.id);
+                shader.setInt("uEmissiveMap", 8);
+                hasEmissiveMap = true;
+            }
         }
+
+        shader.setInt("uHasAlbedoMap", hasDiffuseTexture ? 1 : 0);
+        shader.setInt("uHasNormalMap", hasNormalMap ? 1 : 0);
+        shader.setInt("uHasMetallicRoughnessMap", hasMetallicRoughnessMap ? 1 : 0);
+        shader.setInt("uHasAOMap", hasAOMap ? 1 : 0);
+        shader.setInt("uHasEmissiveMap", hasEmissiveMap ? 1 : 0);
     }
-
-    shader.setInt("hasTexture", hasDiffuseTexture ? 1 : 0);
-    shader.setInt("hasNormalMap", hasNormalMap ? 1 : 0);
 
     glBindVertexArray(VAO);
 
@@ -126,11 +200,23 @@ void Mesh::draw(const Shader& shader) const
 
     glBindVertexArray(0);
 
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    auto unbindUnit = [](GLenum unit)
+    {
+        glActiveTexture(unit);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    };
 
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    if (hasDiffuseTexture)
+        unbindUnit(GL_TEXTURE0);
+    if (hasNormalMap)
+        unbindUnit(GL_TEXTURE1);
+    if (hasMetallicRoughnessMap)
+        unbindUnit(GL_TEXTURE2);
+    if (hasAOMap)
+        unbindUnit(GL_TEXTURE3);
+    if (hasEmissiveMap)
+        unbindUnit(GL_TEXTURE8);
 
-    glActiveTexture(GL_TEXTURE0);
+    if (hasDiffuseTexture || hasNormalMap || hasMetallicRoughnessMap || hasAOMap || hasEmissiveMap)
+        glActiveTexture(GL_TEXTURE0);
 }

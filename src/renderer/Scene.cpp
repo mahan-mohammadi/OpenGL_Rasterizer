@@ -1,0 +1,781 @@
+#include "Scene.hpp"
+#include "Geometry.hpp"
+#include "ThreadPool.hpp"
+
+#include <glm/gtc/constants.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+
+namespace
+{
+    void updateItemTransform(RenderItem& item, float elapsedTime)
+    {
+        glm::vec3 pos = item.basePosition;
+        if (item.bobAmplitude != 0.0f)
+            pos.y += item.bobAmplitude * std::sin(elapsedTime * item.bobFrequency + item.bobPhase);
+
+        glm::mat4 modelMatrix(1.0f);
+        modelMatrix = glm::translate(modelMatrix, pos);
+        const float angle = item.initialAngleDeg + elapsedTime * item.angularSpeedDeg;
+        if (angle != 0.0f)
+        {
+            modelMatrix = glm::rotate(
+                modelMatrix,
+                glm::radians(angle),
+                glm::normalize(item.rotationAxis)
+            );
+        }
+        item.transform = modelMatrix;
+        item.normalMatrix = glm::mat3(glm::transpose(glm::inverse(modelMatrix)));
+
+        const glm::vec3 scaleX(item.transform[0]);
+        const glm::vec3 scaleY(item.transform[1]);
+        const glm::vec3 scaleZ(item.transform[2]);
+        const float maxScale = std::max({glm::length(scaleX), glm::length(scaleY), glm::length(scaleZ)});
+
+        item.worldBounds.center = glm::vec3(item.transform * glm::vec4(item.localBounds.center, 1.0f));
+        item.worldBounds.radius = item.localBounds.radius * maxScale;
+    }
+
+    ScopedTexture createRGBTexture2D(int size, const std::vector<unsigned char>& rgb)
+    {
+        ScopedTexture tex;
+        glGenTextures(1, tex.ptr());
+        glBindTexture(GL_TEXTURE_2D, tex.get());
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return tex;
+    }
+}
+
+glm::mat4 DirectionalLight::lightSpaceMatrix(unsigned int shadowResolution) const
+{
+    const glm::vec3 dir = glm::normalize(direction);
+    const glm::vec3 up = (std::abs(dir.y) < 0.99f)
+        ? glm::vec3(0.0f, 1.0f, 0.0f)
+        : glm::vec3(0.0f, 0.0f, 1.0f);
+
+    const glm::mat4 lightView = glm::lookAt(
+        shadowCenter - dir * shadowDistance,
+        shadowCenter,
+        up
+    );
+
+    const float texelSize = (2.0f * shadowOrthoHalfExtent) /
+                            static_cast<float>(std::max(1u, shadowResolution));
+    const glm::vec3 centerLightSpace = glm::vec3(lightView * glm::vec4(shadowCenter, 1.0f));
+    const float snappedX = std::floor(centerLightSpace.x / texelSize) * texelSize;
+    const float snappedY = std::floor(centerLightSpace.y / texelSize) * texelSize;
+
+    const glm::mat4 lightProjection = glm::ortho(
+        snappedX - shadowOrthoHalfExtent, snappedX + shadowOrthoHalfExtent,
+        snappedY - shadowOrthoHalfExtent, snappedY + shadowOrthoHalfExtent,
+        shadowNearPlane, shadowFarPlane
+    );
+
+    return lightProjection * lightView;
+}
+
+void Scene::clear()
+{
+    m_items.clear();
+    m_pointLights.clear();
+    m_ownedMeshes.clear();
+    m_ownedModels.clear();
+    m_ownedTextures.clear();
+    m_directionalLight = DirectionalLight{};
+    m_suggestedCameraPos = glm::vec3(0.0f, 0.0f, 5.0f);
+    m_suggestedCameraTarget = glm::vec3(0.0f, 0.0f, 0.0f);
+    m_suggestedFarPlane = 200.0f;
+    markShadowsDirty();
+}
+
+void Scene::addDefaultPointLights(const glm::vec3& center, float scale)
+{
+    m_pointLights = {
+        {center + glm::vec3( 2.0f,  1.5f,  2.0f) * scale, {1.0f, 0.25f, 0.18f}, 6.0f * scale},
+        {center + glm::vec3(-2.0f,  1.0f,  1.0f) * scale, {0.2f, 0.45f, 1.0f},  6.0f * scale},
+        {center + glm::vec3( 0.0f,  2.5f, -3.0f) * scale, {0.25f, 1.0f, 0.45f}, 5.0f * scale},
+        {center + glm::vec3( 2.0f, -1.5f, -2.0f) * scale, {1.0f, 0.65f, 0.2f},  5.0f * scale}
+    };
+}
+
+void Scene::loadDefaultDemo()
+{
+    clear();
+
+    std::vector<Vertex> vertices = {
+        {{-0.5f,-0.5f, 0.5f}, {-1,-1, 1}, {0,0}, {}, {}},
+        {{ 0.5f,-0.5f, 0.5f}, { 1,-1, 1}, {1,0}, {}, {}},
+        {{ 0.5f, 0.5f, 0.5f}, { 1, 1, 1}, {1,1}, {}, {}},
+        {{-0.5f, 0.5f, 0.5f}, {-1, 1, 1}, {0,1}, {}, {}},
+        {{-0.5f,-0.5f,-0.5f}, {-1,-1,-1}, {0,0}, {}, {}},
+        {{ 0.5f,-0.5f,-0.5f}, { 1,-1,-1}, {1,0}, {}, {}},
+        {{ 0.5f, 0.5f,-0.5f}, { 1, 1,-1}, {1,1}, {}, {}},
+        {{-0.5f, 0.5f,-0.5f}, {-1, 1,-1}, {0,1}, {}, {}}
+    };
+
+    for (Vertex& vertex : vertices)
+        vertex.normal = glm::normalize(vertex.normal);
+
+    const std::vector<unsigned int> indices = {
+        0,1,2, 2,3,0,
+        5,4,7, 7,6,5,
+        4,0,3, 3,7,4,
+        1,5,6, 6,2,1,
+        3,2,6, 6,7,3,
+        4,5,1, 1,0,4
+    };
+
+    auto cube = std::make_unique<Mesh>(vertices, indices, std::vector<Texture>{});
+    const Mesh* cubePtr = cube.get();
+    m_ownedMeshes.push_back(std::move(cube));
+
+    const std::vector<glm::vec3> cubePositions = {
+        { 0.0f,  0.0f,  0.0f},
+        { 2.0f,  0.0f, -2.0f},
+        {-2.0f,  0.0f, -2.0f},
+        { 0.0f,  2.0f, -4.0f},
+        { 0.0f, -2.0f, -4.0f}
+    };
+
+    const std::vector<MaterialParams> cubeMaterials = {
+        {{0.85f, 0.25f, 0.2f}, 0.0f, 0.25f, 1.0f, {1.0f, 0.9f, 0.7f}, 0.4f},
+        {{0.9f,  0.75f, 0.3f}, 0.9f, 0.2f,  1.0f, {1.0f, 0.95f, 0.8f}, 0.4f},
+        {{0.25f, 0.55f, 0.9f}, 0.1f, 0.65f, 1.0f, {0.7f, 0.9f, 1.0f}, 0.4f},
+        {{0.8f,  0.8f,  0.85f}, 1.0f, 0.15f, 1.0f, {1.0f, 1.0f, 1.0f}, 0.4f},
+        {{0.3f,  0.8f,  0.45f}, 0.0f, 0.85f, 1.0f, {0.8f, 1.0f, 0.85f}, 0.4f}
+    };
+
+    for (std::size_t i = 0; i < cubePositions.size(); ++i)
+    {
+        RenderItem item;
+        item.mesh = cubePtr;
+        item.material = cubeMaterials[i];
+        item.castsShadow = true;
+        item.isStatic = false;
+        item.basePosition = cubePositions[i];
+        item.initialAngleDeg = 20.0f * static_cast<float>(i);
+        item.angularSpeedDeg = 30.0f;
+
+        glm::mat4 modelMatrix(1.0f);
+        modelMatrix = glm::translate(modelMatrix, item.basePosition);
+        modelMatrix = glm::rotate(
+            modelMatrix,
+            glm::radians(item.initialAngleDeg),
+            glm::vec3(0.5f, 1.0f, 0.0f)
+        );
+        item.transform = modelMatrix;
+        item.normalMatrix = glm::mat3(glm::transpose(glm::inverse(modelMatrix)));
+
+        m_items.push_back(item);
+    }
+
+    addDefaultPointLights(glm::vec3(0.0f), 1.0f);
+    markShadowsDirty();
+}
+
+void Scene::loadShowcaseRealistic()
+{
+    clear();
+
+    // Procedural tiled slate floor textures (albedo, beveled normal map, metallic-roughness)
+    constexpr int texSize = 256;
+    std::vector<unsigned char> albedoData(texSize * texSize * 3);
+    std::vector<unsigned char> normalData(texSize * texSize * 3);
+    std::vector<unsigned char> mrData(texSize * texSize * 3);
+
+    auto tileHeight = [&](int x, int y) -> float
+    {
+        const int tx = x % 128;
+        const int ty = y % 128;
+        const int edgeDist = std::min({tx, 127 - tx, ty, 127 - ty});
+        return std::clamp(static_cast<float>(edgeDist) / 6.0f, 0.0f, 1.0f);
+    };
+
+    for (int y = 0; y < texSize; ++y)
+    {
+        for (int x = 0; x < texSize; ++x)
+        {
+            const int idx = (y * texSize + x) * 3;
+            const int tx = x % 128;
+            const int ty = y % 128;
+            const bool isGrout = (tx < 3 || tx > 124 || ty < 3 || ty > 124);
+            const bool altTile = ((x / 128) + (y / 128)) % 2 == 0;
+
+            const float baseShade = isGrout ? 0.12f : (altTile ? 0.34f : 0.25f);
+            albedoData[idx + 0] = static_cast<unsigned char>(std::clamp(baseShade * 0.95f, 0.0f, 1.0f) * 255.0f);
+            albedoData[idx + 1] = static_cast<unsigned char>(std::clamp(baseShade * 1.00f, 0.0f, 1.0f) * 255.0f);
+            albedoData[idx + 2] = static_cast<unsigned char>(std::clamp(baseShade * 1.08f, 0.0f, 1.0f) * 255.0f);
+
+            const float hL = tileHeight((x - 1 + texSize) % texSize, y);
+            const float hR = tileHeight((x + 1) % texSize, y);
+            const float hD = tileHeight(x, (y - 1 + texSize) % texSize);
+            const float hU = tileHeight(x, (y + 1) % texSize);
+            const glm::vec3 n = glm::normalize(glm::vec3((hL - hR) * 1.5f, (hD - hU) * 1.5f, 1.0f));
+            normalData[idx + 0] = static_cast<unsigned char>(std::clamp(n.x * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+            normalData[idx + 1] = static_cast<unsigned char>(std::clamp(n.y * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+            normalData[idx + 2] = static_cast<unsigned char>(std::clamp(n.z * 0.5f + 0.5f, 0.0f, 1.0f) * 255.0f);
+
+            const float rough = isGrout ? 0.90f : (altTile ? 0.24f : 0.36f);
+            mrData[idx + 0] = 255;
+            mrData[idx + 1] = static_cast<unsigned char>(rough * 255.0f);
+            mrData[idx + 2] = 0; // dielectric stone floor
+        }
+    }
+
+    ScopedTexture floorAlbedo = createRGBTexture2D(texSize, albedoData);
+    ScopedTexture floorNormal = createRGBTexture2D(texSize, normalData);
+    ScopedTexture floorMR = createRGBTexture2D(texSize, mrData);
+
+    const std::vector<Texture> floorTextures = {
+        {floorAlbedo.get(), "texture_diffuse"},
+        {floorNormal.get(), "texture_normal"},
+        {floorMR.get(), "texture_metallicRoughness"}
+    };
+    m_ownedTextures.push_back(std::move(floorAlbedo));
+    m_ownedTextures.push_back(std::move(floorNormal));
+    m_ownedTextures.push_back(std::move(floorMR));
+
+    auto registerMesh = [&](std::unique_ptr<Mesh> m) -> const Mesh*
+    {
+        const Mesh* ptr = m.get();
+        m_ownedMeshes.push_back(std::move(m));
+        return ptr;
+    };
+
+    auto addStatic = [&](const Mesh* mesh, const glm::vec3& pos, const MaterialParams& mat,
+                         float radius, bool castsShadow = true, const glm::vec3& rotAxis = {0.0f, 1.0f, 0.0f}, float rotDeg = 0.0f)
+    {
+        RenderItem item;
+        item.mesh = mesh;
+        item.basePosition = pos;
+        item.rotationAxis = rotAxis;
+        item.initialAngleDeg = rotDeg;
+        item.material = mat;
+        item.localBounds = BoundingSphere{glm::vec3(0.0f), radius};
+        item.castsShadow = castsShadow;
+        item.isStatic = true;
+        updateItemTransform(item, 0.0f);
+        m_items.push_back(item);
+    };
+
+    const Mesh* floorMesh = registerMesh(Geometry::createPlane(28.0f, 28.0f, 7.0f, floorTextures));
+    const Mesh* plinthLowerMesh = registerMesh(Geometry::createCylinder(2.15f, 0.28f, 48));
+    const Mesh* plinthUpperMesh = registerMesh(Geometry::createCylinder(1.45f, 0.24f, 48));
+    const Mesh* heroSphereMesh = registerMesh(Geometry::createSphere(0.88f, 36, 72));
+    const Mesh* heroTorusMesh = registerMesh(Geometry::createTorus(1.42f, 0.11f, 64, 28));
+    const Mesh* orbMesh = registerMesh(Geometry::createSphere(0.18f, 20, 40));
+    const Mesh* sampleSphereMesh = registerMesh(Geometry::createSphere(0.46f, 28, 56));
+    const Mesh* samplePedestalMesh = registerMesh(Geometry::createCylinder(0.36f, 0.55f, 32));
+    const Mesh* columnMesh = registerMesh(Geometry::createCylinder(0.32f, 3.8f, 32));
+    const Mesh* columnCapMesh = registerMesh(Geometry::createCylinder(0.44f, 0.22f, 32));
+
+    // Floor & central plinth
+    MaterialParams floorMat;
+    floorMat.albedo = glm::vec3(1.0f);
+    floorMat.metallic = 0.0f;
+    floorMat.roughness = 1.0f;
+    addStatic(floorMesh, {0.0f, -1.2f, 0.0f}, floorMat, 20.0f, false);
+
+    MaterialParams darkStone{{0.20f, 0.22f, 0.26f}, 0.15f, 0.52f, 1.0f};
+    addStatic(plinthLowerMesh, {0.0f, -1.06f, 0.0f}, darkStone, 2.2f);
+    addStatic(plinthUpperMesh, {0.0f, -0.80f, 0.0f}, darkStone, 1.5f);
+
+    // Hero brushed-gold sphere + orbiting chrome torus + emissive beacons
+    MaterialParams brushedGold{{0.96f, 0.78f, 0.38f}, 0.96f, 0.15f, 1.0f};
+    addStatic(heroSphereMesh, {0.0f, 0.58f, 0.0f}, brushedGold, 0.92f);
+
+    {
+        RenderItem ring;
+        ring.mesh = heroTorusMesh;
+        ring.basePosition = {0.0f, 0.58f, 0.0f};
+        ring.rotationAxis = glm::normalize(glm::vec3(0.35f, 0.85f, 0.25f));
+        ring.initialAngleDeg = 28.0f;
+        ring.angularSpeedDeg = 22.0f;
+        ring.material = MaterialParams{{0.92f, 0.94f, 0.98f}, 1.0f, 0.09f, 1.0f};
+        ring.localBounds = BoundingSphere{glm::vec3(0.0f), 1.6f};
+        ring.castsShadow = true;
+        ring.isStatic = false;
+        updateItemTransform(ring, 0.0f);
+        m_items.push_back(ring);
+    }
+
+    // Emissive HDR orbs orbiting the central sphere
+    const std::array<glm::vec3, 2> orbColors = {{
+        {3.8f, 1.6f, 0.45f},
+        {0.5f, 2.1f, 3.8f}
+    }};
+    for (int i = 0; i < 2; ++i)
+    {
+        const float angle = static_cast<float>(i) * glm::pi<float>();
+        RenderItem orb;
+        orb.mesh = orbMesh;
+        orb.basePosition = {std::cos(angle) * 1.95f, 0.65f, std::sin(angle) * 1.95f};
+        orb.bobAmplitude = 0.22f;
+        orb.bobFrequency = 2.0f;
+        orb.bobPhase = angle;
+        orb.material.albedo = glm::vec3(1.0f);
+        orb.material.emissive = orbColors[i];
+        orb.localBounds = BoundingSphere{glm::vec3(0.0f), 0.22f};
+        orb.castsShadow = false;
+        orb.isStatic = false;
+        updateItemTransform(orb, 0.0f);
+        m_items.push_back(orb);
+    }
+
+    // Front PBR material progression arc (5 spheres on pedestals)
+    const std::array<MaterialParams, 5> progressionMats = {{
+        {{0.92f, 0.94f, 0.96f}, 1.00f, 0.08f, 1.0f}, // Mirror chrome
+        {{0.92f, 0.56f, 0.36f}, 0.92f, 0.24f, 1.0f}, // Brushed copper
+        {{0.24f, 0.48f, 0.88f}, 0.55f, 0.42f, 1.0f}, // Satin cobalt
+        {{0.26f, 0.72f, 0.54f}, 0.10f, 0.62f, 1.0f}, // Ceramic jade
+        {{0.78f, 0.32f, 0.24f}, 0.00f, 0.86f, 1.0f}  // Matte terracotta
+    }};
+    for (int i = 0; i < 5; ++i)
+    {
+        const float t = static_cast<float>(i - 2) * 0.42f;
+        const float arcR = 3.55f;
+        const glm::vec3 basePos(std::sin(t) * arcR, -0.92f, std::cos(t) * arcR);
+        addStatic(samplePedestalMesh, basePos, darkStone, 0.6f);
+        addStatic(sampleSphereMesh, {basePos.x, -0.18f, basePos.z}, progressionMats[i], 0.5f);
+    }
+
+    // Back semicircular colonnade casting crisp shadows across the floor
+    MaterialParams marbleStone{{0.78f, 0.76f, 0.72f}, 0.0f, 0.58f, 1.0f};
+    for (int i = 0; i < 6; ++i)
+    {
+        const float angle = glm::radians(-75.0f + 30.0f * static_cast<float>(i));
+        const float colR = 5.6f;
+        const glm::vec3 colPos(std::sin(angle) * colR, 0.7f, -std::cos(angle) * colR);
+        addStatic(columnMesh, colPos, marbleStone, 2.0f);
+        addStatic(columnCapMesh, {colPos.x, 2.65f, colPos.z}, darkStone, 0.55f);
+        addStatic(columnCapMesh, {colPos.x, -1.09f, colPos.z}, darkStone, 0.55f);
+    }
+
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.48f, -0.82f, -0.32f));
+    m_directionalLight.color = glm::vec3(1.0f, 0.95f, 0.88f);
+    m_directionalLight.intensity = 2.6f;
+    m_directionalLight.shadowCenter = glm::vec3(0.0f, 0.2f, -0.5f);
+    m_directionalLight.shadowOrthoHalfExtent = 9.0f;
+    m_directionalLight.shadowDistance = 14.0f;
+    m_directionalLight.shadowNearPlane = 2.0f;
+    m_directionalLight.shadowFarPlane = 26.0f;
+
+    m_pointLights = {
+        {{ 2.3f, 1.5f,  2.2f}, {1.0f, 0.65f, 0.35f}, 6.5f},
+        {{-2.4f, 1.4f,  2.0f}, {0.35f, 0.72f, 1.0f}, 6.5f},
+        {{ 0.0f, 3.0f, -3.5f}, {0.95f, 0.88f, 0.78f}, 5.0f},
+        {{ 0.0f, 0.8f,  4.2f}, {0.55f, 0.80f, 1.0f}, 4.0f}
+    };
+
+    m_suggestedCameraTarget = glm::vec3(0.0f, 0.45f, -0.3f);
+    m_suggestedCameraPos = glm::vec3(0.0f, 2.55f, 8.2f);
+    m_suggestedFarPlane = 200.0f;
+    markShadowsDirty();
+}
+
+void Scene::loadShowcaseStylized()
+{
+    clear();
+
+    auto registerMesh = [&](std::unique_ptr<Mesh> m) -> const Mesh*
+    {
+        const Mesh* ptr = m.get();
+        m_ownedMeshes.push_back(std::move(m));
+        return ptr;
+    };
+
+    auto addStatic = [&](const Mesh* mesh, const glm::vec3& pos, const MaterialParams& mat,
+                         float radius, bool castsShadow = true, const glm::vec3& rotAxis = {0.0f, 1.0f, 0.0f}, float rotDeg = 0.0f)
+    {
+        RenderItem item;
+        item.mesh = mesh;
+        item.basePosition = pos;
+        item.rotationAxis = rotAxis;
+        item.initialAngleDeg = rotDeg;
+        item.material = mat;
+        item.localBounds = BoundingSphere{glm::vec3(0.0f), radius};
+        item.castsShadow = castsShadow;
+        item.isStatic = true;
+        updateItemTransform(item, 0.0f);
+        m_items.push_back(item);
+    };
+
+    const Mesh* islandBaseMesh = registerMesh(Geometry::createCylinder(5.4f, 0.45f, 16));
+    const Mesh* islandDeckMesh = registerMesh(Geometry::createCylinder(4.1f, 0.32f, 16));
+    const Mesh* shrineStepMesh = registerMesh(Geometry::createCylinder(1.65f, 0.28f, 12));
+    const Mesh* heroCrystalMesh = registerMesh(Geometry::createCrystal(0.72f, 2.1f, 6));
+    const Mesh* smallCrystalMesh = registerMesh(Geometry::createCrystal(0.28f, 0.85f, 6));
+    const Mesh* ringOuterMesh = registerMesh(Geometry::createTorus(1.85f, 0.09f, 48, 20));
+    const Mesh* ringInnerMesh = registerMesh(Geometry::createTorus(1.25f, 0.07f, 48, 20));
+    const Mesh* monolithMesh = registerMesh(Geometry::createCylinder(0.34f, 2.5f, 8));
+    const Mesh* monolithCapMesh = registerMesh(Geometry::createCrystal(0.40f, 0.72f, 8));
+    const Mesh* orbMesh = registerMesh(Geometry::createSphere(0.24f, 20, 32));
+
+    MaterialParams indigoRock{{0.22f, 0.24f, 0.38f}, 0.05f, 0.75f, 1.0f, {0.55f, 0.75f, 1.0f}, 0.55f};
+    MaterialParams tealSlate{{0.24f, 0.42f, 0.48f}, 0.05f, 0.65f, 1.0f, {0.60f, 0.95f, 1.0f}, 0.60f};
+    MaterialParams warmStone{{0.78f, 0.74f, 0.66f}, 0.05f, 0.60f, 1.0f, {1.0f, 0.92f, 0.72f}, 0.50f};
+    MaterialParams goldTrim{{0.96f, 0.76f, 0.28f}, 0.35f, 0.25f, 1.0f, {1.0f, 0.95f, 0.70f}, 0.75f};
+
+    addStatic(islandBaseMesh, {0.0f, -1.25f, 0.0f}, indigoRock, 5.5f, false);
+    addStatic(islandDeckMesh, {0.0f, -0.88f, 0.0f}, tealSlate, 4.2f, true);
+    addStatic(shrineStepMesh, {0.0f, -0.58f, 0.0f}, warmStone, 1.7f, true);
+
+    // Floating hero crystal
+    {
+        RenderItem crystal;
+        crystal.mesh = heroCrystalMesh;
+        crystal.basePosition = {0.0f, 1.05f, 0.0f};
+        crystal.rotationAxis = {0.0f, 1.0f, 0.0f};
+        crystal.angularSpeedDeg = 28.0f;
+        crystal.bobAmplitude = 0.16f;
+        crystal.bobFrequency = 1.8f;
+        crystal.material = MaterialParams{
+            {0.25f, 0.88f, 0.98f}, 0.15f, 0.18f, 1.0f,
+            {0.75f, 1.0f, 1.0f}, 0.85f, {0.10f, 0.42f, 0.55f}
+        };
+        crystal.localBounds = BoundingSphere{glm::vec3(0.0f), 1.2f};
+        crystal.castsShadow = true;
+        crystal.isStatic = false;
+        updateItemTransform(crystal, 0.0f);
+        m_items.push_back(crystal);
+    }
+
+    // Two tilted stylized orbital rings
+    {
+        RenderItem outerRing;
+        outerRing.mesh = ringOuterMesh;
+        outerRing.basePosition = {0.0f, 1.05f, 0.0f};
+        outerRing.rotationAxis = glm::normalize(glm::vec3(0.55f, 0.80f, 0.20f));
+        outerRing.initialAngleDeg = 35.0f;
+        outerRing.angularSpeedDeg = 18.0f;
+        outerRing.material = goldTrim;
+        outerRing.localBounds = BoundingSphere{glm::vec3(0.0f), 2.0f};
+        outerRing.castsShadow = true;
+        outerRing.isStatic = false;
+        updateItemTransform(outerRing, 0.0f);
+        m_items.push_back(outerRing);
+
+        RenderItem innerRing;
+        innerRing.mesh = ringInnerMesh;
+        innerRing.basePosition = {0.0f, 1.05f, 0.0f};
+        innerRing.rotationAxis = glm::normalize(glm::vec3(-0.45f, 0.75f, 0.45f));
+        innerRing.initialAngleDeg = 115.0f;
+        innerRing.angularSpeedDeg = -26.0f;
+        innerRing.material = MaterialParams{{0.96f, 0.48f, 0.58f}, 0.20f, 0.30f, 1.0f, {1.0f, 0.82f, 0.88f}, 0.75f};
+        innerRing.localBounds = BoundingSphere{glm::vec3(0.0f), 1.4f};
+        innerRing.castsShadow = true;
+        innerRing.isStatic = false;
+        updateItemTransform(innerRing, 0.0f);
+        m_items.push_back(innerRing);
+    }
+
+    // 4 floating peripheral crystals
+    const std::array<glm::vec3, 4> shardColors = {{
+        {1.0f, 0.58f, 0.22f},
+        {0.35f, 0.92f, 0.62f},
+        {0.96f, 0.40f, 0.68f},
+        {0.40f, 0.76f, 1.0f}
+    }};
+    for (int i = 0; i < 4; ++i)
+    {
+        const float angle = glm::radians(45.0f + 90.0f * static_cast<float>(i));
+        RenderItem shard;
+        shard.mesh = smallCrystalMesh;
+        shard.basePosition = {std::cos(angle) * 2.55f, 0.65f, std::sin(angle) * 2.55f};
+        shard.rotationAxis = {0.1f, 1.0f, 0.1f};
+        shard.initialAngleDeg = 20.0f * static_cast<float>(i);
+        shard.angularSpeedDeg = 42.0f;
+        shard.bobAmplitude = 0.20f;
+        shard.bobFrequency = 2.2f;
+        shard.bobPhase = angle;
+        shard.material = MaterialParams{shardColors[i], 0.1f, 0.25f, 1.0f, {1.0f, 1.0f, 1.0f}, 0.75f};
+        shard.localBounds = BoundingSphere{glm::vec3(0.0f), 0.55f};
+        shard.castsShadow = true;
+        shard.isStatic = false;
+        updateItemTransform(shard, 0.0f);
+        m_items.push_back(shard);
+    }
+
+    // 6 perimeter sanctuary monoliths arranged in a back semicircle so the hero crystal stays unobstructed
+    for (int i = 0; i < 6; ++i)
+    {
+        const float angle = glm::radians(-105.0f + 42.0f * static_cast<float>(i));
+        const float r = 3.65f;
+        const glm::vec3 p(std::sin(angle) * r, 0.50f, -std::cos(angle) * r);
+        addStatic(monolithMesh, p, warmStone, 1.4f);
+        addStatic(monolithCapMesh, {p.x, 1.95f, p.z}, goldTrim, 0.55f);
+        if (i == 0 || i == 2 || i == 3 || i == 5)
+        {
+            MaterialParams glowOrb{{0.3f, 0.88f, 1.0f}, 0.0f, 0.2f, 1.0f, {0.8f, 1.0f, 1.0f}, 0.8f, {0.2f, 0.7f, 0.9f}};
+            addStatic(orbMesh, {p.x, 2.55f, p.z}, glowOrb, 0.3f, false);
+        }
+    }
+
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.55f, -0.78f, -0.30f));
+    m_directionalLight.color = glm::vec3(1.0f, 0.95f, 0.86f);
+    m_directionalLight.intensity = 1.85f;
+    m_directionalLight.shadowCenter = glm::vec3(0.0f, 0.5f, 0.0f);
+    m_directionalLight.shadowOrthoHalfExtent = 7.5f;
+    m_directionalLight.shadowDistance = 12.0f;
+    m_directionalLight.shadowNearPlane = 2.0f;
+    m_directionalLight.shadowFarPlane = 24.0f;
+
+    m_pointLights = {
+        {{ 2.4f, 1.8f,  2.2f}, {1.0f, 0.55f, 0.28f}, 2.8f},
+        {{-2.4f, 1.8f,  2.0f}, {0.32f, 0.82f, 1.0f}, 2.8f},
+        {{ 0.0f, 2.5f, -2.5f}, {0.95f, 0.45f, 0.85f}, 2.2f},
+        {{ 0.0f, 0.9f,  3.2f}, {0.45f, 1.0f, 0.72f}, 2.0f}
+    };
+
+    m_suggestedCameraTarget = glm::vec3(0.0f, 0.75f, 0.0f);
+    m_suggestedCameraPos = glm::vec3(0.0f, 2.95f, 8.6f);
+    m_suggestedFarPlane = 200.0f;
+    markShadowsDirty();
+}
+
+void Scene::loadModel(const std::string& path)
+{
+    clear();
+
+    auto model = std::make_unique<Model>(path);
+    const Model* modelPtr = model.get();
+
+    const glm::vec3 minB = modelPtr->boundsMin();
+    const glm::vec3 maxB = modelPtr->boundsMax();
+    const glm::vec3 center = 0.5f * (minB + maxB);
+    const float radius = std::max(1.0f, 0.5f * glm::length(maxB - minB));
+
+    m_directionalLight.shadowCenter = center;
+    m_directionalLight.shadowOrthoHalfExtent = radius * 1.25f;
+    m_directionalLight.shadowDistance = radius * 2.5f;
+    m_directionalLight.shadowNearPlane = std::max(0.1f, radius * 0.05f);
+    m_directionalLight.shadowFarPlane = radius * 5.0f;
+
+    m_ownedModels.push_back(std::move(model));
+
+    RenderItem item;
+    item.model = modelPtr;
+    item.transform = glm::mat4(1.0f);
+    item.normalMatrix = glm::mat3(1.0f);
+    item.material = MaterialParams{};
+    item.material.albedo = glm::vec3(1.0f);
+    item.localBounds = BoundingSphere{center, radius};
+    item.worldBounds = item.localBounds;
+    item.castsShadow = true;
+    item.isStatic = true;
+    m_items.push_back(item);
+
+    m_suggestedCameraTarget = center;
+    m_suggestedCameraPos = center + glm::vec3(0.0f, radius * 0.25f, radius * 2.4f);
+    m_suggestedFarPlane = std::max(200.0f, radius * 12.0f);
+
+    addDefaultPointLights(center, std::max(1.0f, radius * 0.4f));
+    markShadowsDirty();
+}
+
+void Scene::loadBenchmarkScene(std::size_t objectCount)
+{
+    clear();
+
+    std::vector<Vertex> vertices = {
+        {{-0.5f,-0.5f, 0.5f}, {-1,-1, 1}, {0,0}, {}, {}},
+        {{ 0.5f,-0.5f, 0.5f}, { 1,-1, 1}, {1,0}, {}, {}},
+        {{ 0.5f, 0.5f, 0.5f}, { 1, 1, 1}, {1,1}, {}, {}},
+        {{-0.5f, 0.5f, 0.5f}, {-1, 1, 1}, {0,1}, {}, {}},
+        {{-0.5f,-0.5f,-0.5f}, {-1,-1,-1}, {0,0}, {}, {}},
+        {{ 0.5f,-0.5f,-0.5f}, { 1,-1,-1}, {1,0}, {}, {}},
+        {{ 0.5f, 0.5f,-0.5f}, { 1, 1,-1}, {1,1}, {}, {}},
+        {{-0.5f, 0.5f,-0.5f}, {-1, 1,-1}, {0,1}, {}, {}}
+    };
+
+    for (Vertex& vertex : vertices)
+        vertex.normal = glm::normalize(vertex.normal);
+
+    const std::vector<unsigned int> indices = {
+        0,1,2, 2,3,0,
+        5,4,7, 7,6,5,
+        4,0,3, 3,7,4,
+        1,5,6, 6,2,1,
+        3,2,6, 6,7,3,
+        4,5,1, 1,0,4
+    };
+
+    auto cube = std::make_unique<Mesh>(vertices, indices, std::vector<Texture>{});
+    const Mesh* cubePtr = cube.get();
+    m_ownedMeshes.push_back(std::move(cube));
+
+    const std::size_t gridSide = static_cast<std::size_t>(std::ceil(std::cbrt(static_cast<double>(objectCount))));
+    const float spacing = 8.0f;
+    const float halfSpan = 0.5f * static_cast<float>(gridSide - 1) * spacing;
+
+    m_items.reserve(objectCount);
+
+    for (std::size_t i = 0; i < objectCount; ++i)
+    {
+        const std::size_t x = i % gridSide;
+        const std::size_t y = (i / gridSide) % gridSide;
+        const std::size_t z = i / (gridSide * gridSide);
+
+        RenderItem item;
+        item.mesh = cubePtr;
+        item.basePosition = glm::vec3(
+            static_cast<float>(x) * spacing - halfSpan,
+            static_cast<float>(y) * spacing - halfSpan,
+            static_cast<float>(z) * spacing - halfSpan
+        );
+        item.initialAngleDeg = static_cast<float>((i * 17) % 360);
+        item.angularSpeedDeg = 25.0f + static_cast<float>(i % 15);
+        item.isStatic = false;
+        item.castsShadow = glm::length(item.basePosition) < 16.0f;
+
+        item.material.albedo = glm::vec3(
+            0.25f + 0.7f * static_cast<float>(x) / std::max<float>(1.0f, static_cast<float>(gridSide - 1)),
+            0.25f + 0.7f * static_cast<float>(y) / std::max<float>(1.0f, static_cast<float>(gridSide - 1)),
+            0.35f + 0.6f * static_cast<float>((i % 7)) / 6.0f
+        );
+        item.material.metallic = (i % 3 == 0) ? 0.85f : 0.1f;
+        item.material.roughness = 0.2f + 0.15f * static_cast<float>(i % 5);
+
+        updateItemTransform(item, 0.0f);
+        m_items.push_back(item);
+    }
+
+    m_suggestedCameraTarget = glm::vec3(0.0f);
+    m_suggestedCameraPos = glm::vec3(0.0f, 0.0f, 20.0f);
+    m_suggestedFarPlane = std::max(200.0f, halfSpan * 4.0f);
+
+    addDefaultPointLights(glm::vec3(0.0f), 1.5f);
+    markShadowsDirty();
+}
+
+void Scene::update(float elapsedTime, ThreadPool* threadPool)
+{
+    if (m_items.empty())
+        return;
+
+    constexpr std::size_t minParallelItems = 512;
+
+    if (!threadPool || threadPool->threadCount() <= 1 || m_items.size() < minParallelItems)
+    {
+        bool dynamicShadowMoved = false;
+
+        for (RenderItem& item : m_items)
+        {
+            if (item.isStatic || (item.angularSpeedDeg == 0.0f && item.bobAmplitude == 0.0f))
+                continue;
+
+            updateItemTransform(item, elapsedTime);
+
+            if (item.castsShadow)
+                dynamicShadowMoved = true;
+        }
+
+        if (dynamicShadowMoved)
+            markShadowsDirty();
+        return;
+    }
+
+    std::vector<std::uint8_t> shadowMovedPerThread(threadPool->threadCount(), 0);
+
+    threadPool->parallelFor(
+        m_items.size(),
+        minParallelItems,
+        [&](std::size_t begin, std::size_t end, std::size_t threadIdx)
+        {
+            std::uint8_t movedShadow = 0;
+            for (std::size_t i = begin; i < end; ++i)
+            {
+                RenderItem& item = m_items[i];
+                if (item.isStatic || (item.angularSpeedDeg == 0.0f && item.bobAmplitude == 0.0f))
+                    continue;
+
+                updateItemTransform(item, elapsedTime);
+
+                if (item.castsShadow)
+                    movedShadow = 1;
+            }
+            shadowMovedPerThread[threadIdx] = movedShadow;
+        }
+    );
+
+    if (std::any_of(
+            shadowMovedPerThread.begin(),
+            shadowMovedPerThread.end(),
+            [](std::uint8_t v) { return v != 0; }
+        ))
+    {
+        markShadowsDirty();
+    }
+}
+
+void Scene::setDirectionalLight(const DirectionalLight& light)
+{
+    m_directionalLight = light;
+    markShadowsDirty();
+}
+
+const DirectionalLight& Scene::directionalLight() const
+{
+    return m_directionalLight;
+}
+
+void Scene::addPointLight(const PointLight& light)
+{
+    m_pointLights.push_back(light);
+}
+
+const std::vector<PointLight>& Scene::pointLights() const
+{
+    return m_pointLights;
+}
+
+void Scene::addRenderItem(const RenderItem& item)
+{
+    RenderItem copy = item;
+    copy.normalMatrix = glm::mat3(glm::transpose(glm::inverse(copy.transform)));
+    m_items.push_back(copy);
+    if (copy.castsShadow)
+        markShadowsDirty();
+}
+
+const std::vector<RenderItem>& Scene::items() const
+{
+    return m_items;
+}
+
+void Scene::markShadowsDirty()
+{
+    ++m_shadowVersion;
+}
+
+std::uint64_t Scene::shadowVersion() const
+{
+    return m_shadowVersion;
+}
+
+const glm::vec3& Scene::suggestedCameraPosition() const
+{
+    return m_suggestedCameraPos;
+}
+
+const glm::vec3& Scene::suggestedCameraTarget() const
+{
+    return m_suggestedCameraTarget;
+}
+
+float Scene::suggestedFarPlane() const
+{
+    return m_suggestedFarPlane;
+}

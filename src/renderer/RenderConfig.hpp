@@ -2,16 +2,30 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
+#include <string>
+
 enum class ShadingMode : int
 {
     PBR = 0,
     Toon = 1
 };
 
+enum class DebugViewMode : int
+{
+    None = 0,
+    Normals = 1,
+    ShadowMap = 2,
+    HDRColor = 3,
+    BloomBright = 4
+};
+
 struct RenderConfig
 {
     ShadingMode shadingMode = ShadingMode::PBR;
     float exposure = 1.0f;
+    float iblIntensity = 1.0f;
+    bool enableSkybox = true;
     bool enableBloom = true;
     float bloomThreshold = 1.0f;
     float bloomStrength = 0.12f;
@@ -21,12 +35,16 @@ struct RenderConfig
     int toonBands = 4;
     bool enablePosterize = false;
     float posterizeLevels = 10.0f;
+    bool enableWireframe = false;
+    DebugViewMode debugView = DebugViewMode::None;
 
     static RenderConfig realisticPreset()
     {
         RenderConfig cfg;
         cfg.shadingMode = ShadingMode::PBR;
         cfg.exposure = 1.0f;
+        cfg.iblIntensity = 1.0f;
+        cfg.enableSkybox = true;
         cfg.enableBloom = true;
         cfg.bloomThreshold = 1.0f;
         cfg.bloomStrength = 0.12f;
@@ -40,14 +58,48 @@ struct RenderConfig
         RenderConfig cfg;
         cfg.shadingMode = ShadingMode::Toon;
         cfg.exposure = 1.05f;
+        cfg.iblIntensity = 0.35f;
+        cfg.enableSkybox = false;
         cfg.enableBloom = false;
         cfg.enableOutlines = true;
         cfg.outlineWidth = 0.005f;
-cfg.outlineColor = glm::vec3(0.01f, 0.01f, 0.02f);
+        cfg.outlineColor = glm::vec3(0.01f, 0.01f, 0.02f);
         cfg.toonBands = 3;
         cfg.enablePosterize = true;
         cfg.posterizeLevels = 10.0f;
         return cfg;
+    }
+
+    void applyStylePreset(ShadingMode mode)
+    {
+        const bool wireframe = enableWireframe;
+        const DebugViewMode debug = debugView;
+        *this = (mode == ShadingMode::Toon) ? stylizedPreset() : realisticPreset();
+        enableWireframe = wireframe;
+        debugView = debug;
+    }
+
+    bool validate(std::string* outReason = nullptr) const
+    {
+        if (exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+            outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
+        {
+            if (outReason)
+                *outReason = "RenderConfig has out-of-range rendering parameters";
+            return false;
+        }
+        return true;
+    }
+
+    void sanitize()
+    {
+        exposure = std::clamp(exposure, 0.05f, 10.0f);
+        iblIntensity = std::max(0.0f, iblIntensity);
+        bloomThreshold = std::max(0.0f, bloomThreshold);
+        bloomStrength = std::clamp(bloomStrength, 0.0f, 1.0f);
+        outlineWidth = std::max(0.0f, outlineWidth);
+        toonBands = std::max(1, toonBands);
+        posterizeLevels = std::max(1.0f, posterizeLevels);
     }
 };
 
@@ -59,4 +111,5 @@ struct MaterialParams
     float ao = 1.0f;
     glm::vec3 rimColor = glm::vec3(1.0f, 0.9f, 0.75f);
     float rimStrength = 0.4f;
+    glm::vec3 emissive = glm::vec3(0.0f);
 };

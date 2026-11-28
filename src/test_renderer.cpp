@@ -1,0 +1,352 @@
+#include <glad/gl.h>
+#include <GLFW/glfw3.h>
+
+#include "renderer/Camera.hpp"
+#include "renderer/IBL.hpp"
+#include "renderer/Mesh.hpp"
+#include "renderer/Model.hpp"
+#include "renderer/PostProcessor.hpp"
+#include "renderer/RenderConfig.hpp"
+#include "renderer/Renderer.hpp"
+#include "renderer/Scene.hpp"
+#include "renderer/Shader.hpp"
+#include "renderer/ShadowMap.hpp"
+#include "renderer/ThreadPool.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace
+{
+    void require(bool cond, const std::string& msg)
+    {
+        if (!cond)
+            throw std::runtime_error("TEST FAILED: " + msg);
+    }
+
+    std::vector<std::uint8_t> readFramebufferRGB(int width, int height)
+    {
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width * height * 3));
+        glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+        return pixels;
+    }
+
+    double meanAbsDiff(const std::vector<std::uint8_t>& a, const std::vector<std::uint8_t>& b)
+    {
+        require(a.size() == b.size(), "Framebuffer sizes must match for comparison");
+        double sum = 0.0;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            sum += std::abs(static_cast<int>(a[i]) - static_cast<int>(b[i]));
+        return sum / static_cast<double>(a.size());
+    }
+
+    void writeObjWithMissingTexture(const std::filesystem::path& dir)
+    {
+        {
+            std::ofstream mtl(dir / "missing_tex.mtl");
+            mtl << "newmtl MissingTexMat\n"
+                << "Kd 0.8 0.4 0.2\n"
+                << "map_Kd does_not_exist_albedo.png\n"
+                << "norm does_not_exist_normal.png\n";
+        }
+        {
+            std::ofstream obj(dir / "missing_tex.obj");
+            obj << "mtllib missing_tex.mtl\n"
+                << "usemtl MissingTexMat\n"
+                << "v -1.0 -1.0 0.0\n"
+                << "v  1.0 -1.0 0.0\n"
+                << "v  1.0  1.0 0.0\n"
+                << "v -1.0  1.0 0.0\n"
+                << "vt 0.0 0.0\n"
+                << "vt 1.0 0.0\n"
+                << "vt 1.0 1.0\n"
+                << "vt 0.0 1.0\n"
+                << "vn 0.0 0.0 1.0\n"
+                << "f 1/1/1 2/2/1 3/3/1\n"
+                << "f 1/1/1 3/3/1 4/4/1\n";
+        }
+    }
+}
+
+int main()
+{
+    if (!glfwInit())
+        return 1;
+
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+
+    int width = 640;
+    int height = 480;
+    GLFWwindow* window = glfwCreateWindow(width, height, "Renderer Milestone 7 Tests", nullptr, nullptr);
+    if (!window)
+    {
+        glfwTerminate();
+        return 1;
+    }
+
+    glfwMakeContextCurrent(window);
+    if (!gladLoadGL(glfwGetProcAddress))
+    {
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;
+    }
+
+    const std::string assetDir = RENDERER_ASSET_DIR;
+    const std::filesystem::path tempDir =
+        std::filesystem::temp_directory_path() / "opengl_renderer_m7_tests";
+    std::filesystem::create_directories(tempDir);
+
+    try
+    {
+        // 1. Resource lifetime & move semantics
+        {
+            Shader s1(assetDir + "/shaders/fullscreen.vert", assetDir + "/shaders/blur.frag");
+            require(s1.isValid(), "Shader s1 valid");
+            Shader s2 = std::move(s1);
+            require(!s1.isValid() && s2.isValid(), "Shader move transfers ownership cleanly");
+
+            ShadowMap sm1(512);
+            ShadowMap sm2 = std::move(sm1);
+            require(sm2.validate(), "Moved ShadowMap validates cleanly");
+
+            PostProcessor pp1(0, 0); // clamped safely to >= 1x1
+            require(pp1.width() >= 1 && pp1.height() >= 1 && pp1.validate(), "Zero-size PostProcessor clamped and valid");
+            PostProcessor pp2 = std::move(pp1);
+            require(pp2.validate(), "Moved PostProcessor validates cleanly");
+
+            IBL ibl1(assetDir + "/shaders/");
+            ibl1.buildProcedural(glm::vec3(0.0f, -1.0f, -0.3f), glm::vec3(1.0f), width, height);
+            IBL ibl2 = std::move(ibl1);
+            require(ibl2.validate(), "Moved IBL validates cleanly");
+        }
+        std::cout << "[PASS] 1. Resource lifetime management & move semantics\n";
+
+        // 2. Missing assets & shader compilation failures handled gracefully
+        {
+            bool threwMissingShader = false;
+            try
+            {
+                Shader bad(assetDir + "/shaders/does_not_exist.vert", assetDir + "/shaders/blur.frag");
+            }
+            catch (const std::runtime_error&)
+            {
+                threwMissingShader = true;
+            }
+            require(threwMissingShader, "Missing shader path throws runtime_error");
+
+            const std::filesystem::path badFrag = tempDir / "broken.frag";
+            {
+                std::ofstream f(badFrag);
+                f << "#version 330 core\nvoid main() { broken_symbol = 123; }\n";
+            }
+            bool threwCompileError = false;
+            try
+            {
+                Shader badCompile(assetDir + "/shaders/fullscreen.vert", badFrag.string());
+            }
+            catch (const std::runtime_error&)
+            {
+                threwCompileError = true;
+            }
+            require(threwCompileError, "Invalid GLSL compilation throws runtime_error");
+
+            bool threwMissingModel = false;
+            try
+            {
+                Model badModel((tempDir / "missing_model.glb").string());
+            }
+            catch (const std::runtime_error&)
+            {
+                threwMissingModel = true;
+            }
+            require(threwMissingModel, "Missing model throws runtime_error");
+
+            // Valid model with missing texture files falls back gracefully
+            writeObjWithMissingTexture(tempDir);
+            Model fallbackModel((tempDir / "missing_tex.obj").string());
+
+            // Missing optional HDR env path falls back to procedural IBL
+            Renderer fallbackRenderer(width, height, assetDir, (tempDir / "missing_env.hdr").string());
+            require(fallbackRenderer.validatePipeline(RenderConfig::realisticPreset()),
+                    "Fallback procedural IBL pipeline validates cleanly");
+        }
+        std::cout << "[PASS] 2. Missing assets & shader failures handled gracefully\n";
+
+        // 3. Renderer + validation + resize + style switching + debug views + telemetry + many objects
+        {
+            ThreadPool pool(4);
+            Renderer renderer(width, height, assetDir);
+            renderer.setThreadPool(&pool);
+
+            Camera camera(glm::vec3(0.0f, 0.0f, 5.0f));
+            RenderConfig config = RenderConfig::realisticPreset();
+
+            std::string report;
+            require(renderer.validatePipeline(config, &report), "Pipeline validates: " + report);
+
+            RenderConfig invalidCfg = config;
+            invalidCfg.exposure = -1.0f;
+            require(!renderer.validatePipeline(invalidCfg, &report), "Invalid RenderConfig rejected");
+
+            // Resize handling (including 0x0 minimized no-op and aspect projection change)
+            const glm::mat4 proj16x9 = camera.getProjectionMatrix(16.0f / 9.0f);
+            const glm::mat4 proj4x3 = camera.getProjectionMatrix(4.0f / 3.0f);
+            require(std::abs(proj16x9[0][0] - proj4x3[0][0]) > 0.1f, "Camera projection updates with aspect ratio");
+
+            renderer.resize(0, 0); // must ignore safely
+            renderer.resize(800, 600);
+            width = 800;
+            height = 600;
+            require(renderer.validatePipeline(config, &report), "Pipeline valid after resize to 800x600");
+
+            Scene scene;
+            scene.loadDefaultDemo();
+
+            // Render multiple frames so the 3-slot GPU timer query ring completes
+            for (int i = 0; i < 6; ++i)
+            {
+                scene.update(static_cast<float>(i) * 0.016f, &pool);
+                renderer.render(scene, camera, config, width, height, 0.05);
+                glfwSwapBuffers(window);
+                glFinish();
+            }
+
+            const RenderStats& stats = renderer.lastStats();
+            require(stats.cpuFrameMs > 0.0, "CPU frame time recorded");
+            require(stats.gpuFrameMs > 0.0, "GPU frame time recorded");
+            require(stats.drawCalls > 0, "Draw calls recorded");
+            require(stats.fps > 0.0, "FPS recorded");
+            std::cout << "[PASS] 3. Telemetry recorded (FPS=" << stats.fps
+                      << ", CPU=" << stats.cpuFrameMs << "ms, GPU=" << stats.gpuFrameMs
+                      << "ms, draws=" << stats.drawCalls << ")\n";
+
+            // Realistic vs Stylized switching
+            config.applyStylePreset(ShadingMode::PBR);
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const auto realisticPixels = readFramebufferRGB(width, height);
+
+            config.applyStylePreset(ShadingMode::Toon);
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const auto stylizedPixels = readFramebufferRGB(width, height);
+            require(meanAbsDiff(realisticPixels, stylizedPixels) > 2.0,
+                    "Stylized and Realistic presets produce distinct images");
+
+            // Wireframe mode
+            config.applyStylePreset(ShadingMode::PBR);
+            config.enableWireframe = true;
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const auto wireframePixels = readFramebufferRGB(width, height);
+            require(meanAbsDiff(realisticPixels, wireframePixels) > 1.0,
+                    "Wireframe mode alters rendered geometry");
+            config.enableWireframe = false;
+
+            // Normal visualization & render target inspection modes
+            config.debugView = DebugViewMode::Normals;
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const auto normalPixels = readFramebufferRGB(width, height);
+            require(meanAbsDiff(realisticPixels, normalPixels) > 2.0,
+                    "Normal visualization renders distinct normal buffer");
+
+            config.debugView = DebugViewMode::ShadowMap;
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const auto shadowPixels = readFramebufferRGB(width, height);
+            require(meanAbsDiff(normalPixels, shadowPixels) > 2.0,
+                    "Shadow map inspection view renders depth target");
+
+            config.debugView = DebugViewMode::HDRColor;
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const auto hdrPixels = readFramebufferRGB(width, height);
+            require(meanAbsDiff(shadowPixels, hdrPixels) > 2.0,
+                    "HDR color inspection view renders HDR buffer");
+
+            config.debugView = DebugViewMode::BloomBright;
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const auto bloomPixels = readFramebufferRGB(width, height);
+            require(meanAbsDiff(hdrPixels, bloomPixels) > 1.0,
+                    "Bloom bright-pass inspection view renders bright buffer");
+
+            std::cout << "[PASS] 4. Style switching, wireframe, normal visualization, and render-target inspection\n";
+
+            // Many-objects scene test (10,000 objects)
+            config.debugView = DebugViewMode::None;
+            Scene stressScene;
+            stressScene.loadBenchmarkScene(10000);
+            Camera stressCamera(glm::vec3(0.0f, 0.0f, 20.0f));
+            for (int i = 0; i < 3; ++i)
+            {
+                stressScene.update(static_cast<float>(i) * 0.016f, &pool);
+                renderer.render(stressScene, stressCamera, config, width, height);
+            }
+            const RenderStats& stressStats = renderer.lastStats();
+            require(stressStats.totalItems == 10000 && stressStats.visibleItems > 0 &&
+                        stressStats.visibleItems < stressStats.totalItems,
+                    "Many-objects scene frustum culled cleanly");
+            require(glGetError() == GL_NO_ERROR, "No OpenGL errors across Milestone 7 test suite");
+            std::cout << "[PASS] 5. Many-objects scene (" << stressStats.visibleItems
+                      << "/" << stressStats.totalItems << " visible)\n";
+
+            // 6. Screenshot capture & Camera flight / lookAt
+            camera.lookAt(glm::vec3(0.0f, 1.0f, 5.0f), glm::vec3(0.0f, 0.0f, 0.0f));
+            camera.processKeyboard(CameraMovement::Up, 0.1f, 2.0f);
+            camera.processKeyboard(CameraMovement::Down, 0.1f, 2.0f);
+            renderer.render(scene, camera, config, width, height);
+            glFinish();
+            const std::filesystem::path shotPath = tempDir / "test_capture.png";
+            require(Renderer::saveScreenshotPNG(shotPath.string(), width, height), "PNG screenshot saved");
+            require(std::filesystem::exists(shotPath) && std::filesystem::file_size(shotPath) > 1000,
+                    "Saved PNG screenshot is non-empty");
+            std::cout << "[PASS] 6. Screenshot capture & camera controls verified\n";
+
+            // 7. Showcase scenes (Realistic PBR Studio & Stylized Crystal Sanctuary)
+            Scene realisticShowcase;
+            realisticShowcase.loadShowcaseRealistic();
+            realisticShowcase.update(0.5f, &pool);
+            camera.lookAt(realisticShowcase.suggestedCameraPosition(), realisticShowcase.suggestedCameraTarget());
+            config.applyStylePreset(ShadingMode::PBR);
+            renderer.render(realisticShowcase, camera, config, width, height);
+            require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                    "Realistic showcase renders cleanly");
+
+            Scene stylizedShowcase;
+            stylizedShowcase.loadShowcaseStylized();
+            stylizedShowcase.update(0.5f, &pool);
+            camera.lookAt(stylizedShowcase.suggestedCameraPosition(), stylizedShowcase.suggestedCameraTarget());
+            config.applyStylePreset(ShadingMode::Toon);
+            renderer.render(stylizedShowcase, camera, config, width, height);
+            require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                    "Stylized showcase renders cleanly");
+            std::cout << "[PASS] 7. Realistic & Stylized showcase scenes verified\n";
+        }
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << e.what() << '\n';
+        std::filesystem::remove_all(tempDir);
+        glfwDestroyWindow(window);
+        glfwTerminate();
+        return 1;
+    }
+
+    std::filesystem::remove_all(tempDir);
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 0;
+}

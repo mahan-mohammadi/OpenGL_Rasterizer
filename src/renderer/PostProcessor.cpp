@@ -1,11 +1,30 @@
 #include "PostProcessor.hpp"
+
+#include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 PostProcessor::PostProcessor(int width, int height)
-    : m_width(width), m_height(height)
+    : m_width(std::max(1, width)),
+      m_height(std::max(1, height)),
+      m_bloomWidth(std::max(1, m_width / 4)),
+      m_bloomHeight(std::max(1, m_height / 4))
 {
     glGenVertexArrays(1, &m_fullscreenVao);
-    createResources();
+    try
+    {
+        createResources();
+    }
+    catch (...)
+    {
+        destroyResources();
+        if (m_fullscreenVao != 0)
+        {
+            glDeleteVertexArrays(1, &m_fullscreenVao);
+            m_fullscreenVao = 0;
+        }
+        throw;
+    }
 }
 
 PostProcessor::~PostProcessor()
@@ -15,6 +34,49 @@ PostProcessor::~PostProcessor()
         glDeleteVertexArrays(1, &m_fullscreenVao);
 }
 
+PostProcessor::PostProcessor(PostProcessor&& other) noexcept
+    : m_width(std::exchange(other.m_width, 0)),
+      m_height(std::exchange(other.m_height, 0)),
+      m_bloomWidth(std::exchange(other.m_bloomWidth, 0)),
+      m_bloomHeight(std::exchange(other.m_bloomHeight, 0)),
+      m_hdrFbo(std::exchange(other.m_hdrFbo, 0)),
+      m_rboDepth(std::exchange(other.m_rboDepth, 0)),
+      m_fullscreenVao(std::exchange(other.m_fullscreenVao, 0))
+{
+    for (int i = 0; i < 2; ++i)
+    {
+        m_colorBuffers[i] = std::exchange(other.m_colorBuffers[i], 0);
+        m_pingpongFbo[i] = std::exchange(other.m_pingpongFbo[i], 0);
+        m_pingpongBuffers[i] = std::exchange(other.m_pingpongBuffers[i], 0);
+    }
+}
+
+PostProcessor& PostProcessor::operator=(PostProcessor&& other) noexcept
+{
+    if (this != &other)
+    {
+        destroyResources();
+        if (m_fullscreenVao != 0)
+            glDeleteVertexArrays(1, &m_fullscreenVao);
+
+        m_width = std::exchange(other.m_width, 0);
+        m_height = std::exchange(other.m_height, 0);
+        m_bloomWidth = std::exchange(other.m_bloomWidth, 0);
+        m_bloomHeight = std::exchange(other.m_bloomHeight, 0);
+        m_hdrFbo = std::exchange(other.m_hdrFbo, 0);
+        m_rboDepth = std::exchange(other.m_rboDepth, 0);
+        m_fullscreenVao = std::exchange(other.m_fullscreenVao, 0);
+
+        for (int i = 0; i < 2; ++i)
+        {
+            m_colorBuffers[i] = std::exchange(other.m_colorBuffers[i], 0);
+            m_pingpongFbo[i] = std::exchange(other.m_pingpongFbo[i], 0);
+            m_pingpongBuffers[i] = std::exchange(other.m_pingpongBuffers[i], 0);
+        }
+    }
+    return *this;
+}
+
 void PostProcessor::resize(int width, int height)
 {
     if (width <= 0 || height <= 0 || (width == m_width && height == m_height))
@@ -22,8 +84,48 @@ void PostProcessor::resize(int width, int height)
 
     m_width = width;
     m_height = height;
+    m_bloomWidth = std::max(1, m_width / 4);
+    m_bloomHeight = std::max(1, m_height / 4);
     destroyResources();
     createResources();
+}
+
+bool PostProcessor::validate(std::string* outReason) const
+{
+    if (m_width <= 0 || m_height <= 0 || m_hdrFbo == 0 || m_rboDepth == 0 ||
+        m_colorBuffers[0] == 0 || m_colorBuffers[1] == 0 ||
+        m_pingpongFbo[0] == 0 || m_pingpongFbo[1] == 0 || m_fullscreenVao == 0)
+    {
+        if (outReason)
+            *outReason = "PostProcessor has invalid GL handles or dimensions";
+        return false;
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, m_hdrFbo);
+    const GLenum hdrStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (hdrStatus != GL_FRAMEBUFFER_COMPLETE)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        if (outReason)
+            *outReason = "HDR framebuffer incomplete (status=" + std::to_string(hdrStatus) + ")";
+        return false;
+    }
+
+    for (int i = 0; i < 2; ++i)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, m_pingpongFbo[i]);
+        const GLenum pingStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (pingStatus != GL_FRAMEBUFFER_COMPLETE)
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (outReason)
+                *outReason = "Bloom ping-pong framebuffer incomplete (status=" + std::to_string(pingStatus) + ")";
+            return false;
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
 }
 
 void PostProcessor::createResources()
@@ -58,7 +160,7 @@ void PostProcessor::createResources()
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8, m_width, m_height);
     glFramebufferRenderbuffer(
         GL_FRAMEBUFFER,
-        GL_DEPTH_ATTACHMENT,
+        GL_DEPTH_STENCIL_ATTACHMENT,
         GL_RENDERBUFFER,
         m_rboDepth
     );
@@ -67,7 +169,11 @@ void PostProcessor::createResources()
     glDrawBuffers(2, attachments);
 
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        destroyResources();
         throw std::runtime_error("HDR framebuffer is not complete");
+    }
 
     glGenFramebuffers(2, m_pingpongFbo);
     glGenTextures(2, m_pingpongBuffers);
@@ -77,7 +183,7 @@ void PostProcessor::createResources()
         glBindTexture(GL_TEXTURE_2D, m_pingpongBuffers[i]);
         glTexImage2D(
             GL_TEXTURE_2D, 0, GL_RGBA16F,
-            m_width, m_height, 0,
+            m_bloomWidth, m_bloomHeight, 0,
             GL_RGBA, GL_FLOAT, nullptr
         );
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -93,9 +199,15 @@ void PostProcessor::createResources()
         );
 
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            destroyResources();
             throw std::runtime_error("Bloom ping-pong framebuffer is not complete");
+        }
     }
 
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 }
 
@@ -122,7 +234,6 @@ void PostProcessor::destroyResources()
     m_pingpongBuffers[1] = 0;
 }
 
-
 void PostProcessor::beginScenePass() const
 {
     glBindFramebuffer(GL_FRAMEBUFFER, m_hdrFbo);
@@ -130,12 +241,15 @@ void PostProcessor::beginScenePass() const
     glStencilMask(0xFF);
     glClearColor(0.035f, 0.045f, 0.07f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    const float black[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    glClearBufferfv(GL_COLOR, 1, black);
 }
 
 void PostProcessor::endScenePassAndRender(
     const RenderConfig& config,
     const Shader& blurShader,
-    const Shader& postShader
+    const Shader& postShader,
+    GLuint shadowDepthTexture
 ) const
 {
     glDisable(GL_DEPTH_TEST);
@@ -145,8 +259,9 @@ void PostProcessor::endScenePassAndRender(
     bool firstIteration = true;
     constexpr int blurPasses = 10;
 
-    if (config.enableBloom)
+    if (config.enableBloom && config.debugView == DebugViewMode::None)
     {
+        glViewport(0, 0, m_bloomWidth, m_bloomHeight);
         blurShader.use();
         blurShader.setInt("uImage", 0);
 
@@ -172,23 +287,31 @@ void PostProcessor::endScenePassAndRender(
     postShader.use();
     postShader.setInt("uSceneTexture", 0);
     postShader.setInt("uBloomTexture", 1);
+    postShader.setInt("uBrightTexture", 2);
+    postShader.setInt("uShadowMap", 3);
     postShader.setFloat("uExposure", config.exposure);
     postShader.setInt("uEnableBloom", config.enableBloom ? 1 : 0);
     postShader.setFloat("uBloomStrength", config.bloomStrength);
     postShader.setInt("uEnablePosterize", config.enablePosterize ? 1 : 0);
     postShader.setFloat("uPosterizeLevels", config.posterizeLevels);
+    postShader.setInt("uDebugView", static_cast<int>(config.debugView));
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_colorBuffers[0]);
     glActiveTexture(GL_TEXTURE1);
     glBindTexture(GL_TEXTURE_2D, m_pingpongBuffers[horizontal ? 0 : 1]);
+    glActiveTexture(GL_TEXTURE2);
+    glBindTexture(GL_TEXTURE_2D, m_colorBuffers[1]);
+    glActiveTexture(GL_TEXTURE3);
+    glBindTexture(GL_TEXTURE_2D, shadowDepthTexture);
 
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, 0);
-    glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, 0);
+    for (int unit = 3; unit >= 0; --unit)
+    {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
     glBindVertexArray(0);
     glEnable(GL_DEPTH_TEST);
 }

@@ -26,32 +26,82 @@ target_link_libraries(glad PUBLIC
     ${CMAKE_DL_LIBS}
 )
 
-add_executable(renderer
-    src/main.cpp
+add_library(renderer_core STATIC
     src/renderer/Shader.cpp
     src/renderer/Mesh.cpp
+    src/renderer/Geometry.cpp
     src/renderer/Camera.cpp
     src/renderer/Model.cpp
     src/renderer/ShadowMap.cpp
     src/renderer/PostProcessor.cpp
+    src/renderer/IBL.cpp
+    src/renderer/Scene.cpp
+    src/renderer/Renderer.cpp
+    src/renderer/ThreadPool.cpp
 )
 
-target_include_directories(renderer PRIVATE
+target_include_directories(renderer_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_include_directories(renderer_core SYSTEM PUBLIC
     ${GLM_INCLUDE_DIR}
     ${STB_INCLUDE_DIR}
 )
 
-target_link_libraries(renderer PRIVATE
+target_link_libraries(renderer_core PUBLIC
     glfw
     glad
     assimp::assimp
 )
 
-target_compile_definitions(renderer PRIVATE
+target_compile_definitions(renderer_core PUBLIC
     RENDERER_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
 )
 
+target_compile_options(renderer_core PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_executable(renderer
+    src/main.cpp
+)
+
+target_link_libraries(renderer PRIVATE
+    renderer_core
+)
+
 target_compile_options(renderer PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_executable(bench_multithreading
+    src/bench_multithreading.cpp
+)
+
+target_link_libraries(bench_multithreading PRIVATE
+    renderer_core
+)
+
+target_compile_options(bench_multithreading PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_executable(test_renderer
+    src/test_renderer.cpp
+)
+
+target_link_libraries(test_renderer PRIVATE
+    renderer_core
+)
+
+target_compile_options(test_renderer PRIVATE
     -Wall
     -Wextra
     -Wpedantic

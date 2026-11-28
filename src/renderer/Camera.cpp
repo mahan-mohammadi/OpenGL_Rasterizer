@@ -26,12 +26,28 @@ glm::mat4 Camera::getViewMatrix() const
     );
 }
 
+glm::mat4 Camera::getProjectionMatrix(
+    float aspectRatio,
+    float nearPlane,
+    float farPlane
+) const
+{
+    const float safeAspect = (aspectRatio > 0.0f) ? aspectRatio : 1.0f;
+    return glm::perspective(
+        glm::radians(zoom),
+        safeAspect,
+        nearPlane,
+        farPlane
+    );
+}
+
 void Camera::processKeyboard(
     CameraMovement direction,
-    float deltaTime
+    float deltaTime,
+    float speedMultiplier
 )
 {
-    float velocity = movementSpeed * deltaTime;
+    const float velocity = movementSpeed * std::max(0.1f, speedMultiplier) * deltaTime;
 
     switch (direction)
     {
@@ -49,6 +65,14 @@ void Camera::processKeyboard(
 
         case CameraMovement::Right:
             position += right * velocity;
+            break;
+
+        case CameraMovement::Up:
+            position += worldUp * velocity;
+            break;
+
+        case CameraMovement::Down:
+            position -= worldUp * velocity;
             break;
     }
 }
@@ -73,6 +97,25 @@ void Camera::processMouseScroll(float yOffset)
 {
     zoom -= yOffset;
     zoom = std::clamp(zoom, 1.0f, 90.0f);
+}
+
+void Camera::lookAt(const glm::vec3& eye, const glm::vec3& target)
+{
+    position = eye;
+    const glm::vec3 dir = target - eye;
+    const float len = glm::length(dir);
+    if (len > 1e-5f)
+    {
+        const glm::vec3 normDir = dir / len;
+        pitch = std::clamp(glm::degrees(std::asin(std::clamp(normDir.y, -1.0f, 1.0f))), -89.0f, 89.0f);
+        yaw = glm::degrees(std::atan2(normDir.z, normDir.x));
+    }
+    updateVectors();
+}
+
+void Camera::setMovementSpeed(float speed)
+{
+    movementSpeed = std::max(0.1f, speed);
 }
 
 float Camera::getZoom() const
