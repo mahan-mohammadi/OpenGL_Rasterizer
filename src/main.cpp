@@ -463,6 +463,10 @@ int main(int argc, char* argv[])
         {
             scene.loadShowcaseRealistic();
         }
+        else if (options.sceneName == "neon" || options.sceneName == "gallery")
+        {
+            scene.loadGallery(options.sceneName == "neon");
+        }
         else if (options.sceneName == "stylized")
         {
             scene.loadShowcaseStylized();

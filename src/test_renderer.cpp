@@ -370,6 +370,19 @@ int main()
                     "Stylized showcase renders cleanly");
             std::cout << "[PASS] 7. Realistic & Stylized showcase scenes verified\n";
 
+            for (bool neon : {false, true})
+            {
+                Scene gallery;
+                gallery.loadGallery(neon);
+                gallery.update(0.0f, &pool);
+                camera.lookAt(gallery.suggestedCameraPosition(), gallery.suggestedCameraTarget());
+                config.applyStylePreset(ShadingMode::PBR);
+                renderer.render(gallery, camera, config, width, height);
+                require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                        "New gallery showcase renders cleanly");
+            }
+            std::cout << "[PASS] Neon corridor and material gallery\n";
+
             // 8. Transparency back-to-front sorting + point-light shadow cubemaps + CSM
             {
                 Scene transScene;

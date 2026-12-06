@@ -660,6 +660,111 @@ void Scene::loadShowcaseStylized()
     markShadowsDirty();
 }
 
+// Two static showcase scenes, sharing procedural meshes and existing PBR materials.
+void Scene::loadGallery(bool neon)
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr = mesh.get();
+        m_ownedMeshes.push_back(std::move(mesh));
+        return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat,
+                   float radius, bool shadow = true, float angle = 0.0f,
+                   glm::vec3 axis = glm::vec3(0, 1, 0)) {
+        RenderItem item;
+        item.mesh = mesh;
+        item.basePosition = pos;
+        item.material = mat;
+        item.localBounds = {glm::vec3(0), radius};
+        item.castsShadow = shadow;
+        item.initialAngleDeg = angle;
+        item.rotationAxis = axis;
+        updateItemTransform(item, 0.0f);
+        m_items.push_back(item);
+    };
+    auto glow = [](glm::vec3 color, float energy) {
+        MaterialParams m;
+        m.albedo = color;
+        m.metallic = 0.0f;
+        m.roughness = 0.35f;
+        m.emissive = color * energy;
+        return m;
+    };
+    const MaterialParams stone{{0.045f, 0.055f, 0.075f}, 0.15f, 0.36f, 1.0f};
+    const MaterialParams gold{{0.94f, 0.64f, 0.24f}, 0.95f, 0.22f, 1.0f};
+    const MaterialParams chrome{{0.86f, 0.91f, 0.98f}, 1.0f, 0.12f, 1.0f};
+    const auto* floor = own(Geometry::createPlane(22, 32));
+    add(floor, {0, 0, -4}, stone, 20, false);
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.4f, -1.0f, -0.5f));
+    m_directionalLight.intensity = neon ? 0.15f : 0.65f;
+    m_directionalLight.cascadeMaxDistance = 45.0f;
+    if (neon)
+    {
+        const auto* column = own(Geometry::createSmoothBox({0.30f, 2.5f, 0.36f}));
+        const auto* beam = own(Geometry::createSmoothBox({3.1f, 0.23f, 0.36f}));
+        const auto* strip = own(Geometry::createSmoothBox({0.055f, 2.15f, 0.06f}));
+        const auto* rail = own(Geometry::createSmoothBox({0.035f, 0.025f, 1.65f}));
+        const auto* ring = own(Geometry::createTorus(1.25f, 0.075f, 64, 16));
+        const auto* core = own(Geometry::createSphere(0.65f, 32, 48));
+        const auto* stand = own(Geometry::createCylinder(1.2f, 0.35f, 48));
+        const auto cyan = glow({0.03f, 0.65f, 1.0f}, 5.0f);
+        const auto pink = glow({1.0f, 0.035f, 0.32f}, 5.0f);
+        for (int i = 0; i < 5; ++i)
+        {
+            float z = 2.0f - 3.4f * i;
+            add(beam, {0, 4.8f, z}, stone, 3.3f);
+            for (float side : {-1.0f, 1.0f})
+            {
+                add(column, {side * 3, 2.5f, z}, stone, 2.6f);
+                add(strip, {side * 2.68f, 2.5f, z}, side < 0 ? cyan : pink, 2.2f, false);
+                add(rail, {side * 2.1f, 0.03f, z}, side < 0 ? cyan : pink, 1.7f, false);
+            }
+        }
+        add(stand, {0, 0.175f, -5}, chrome, 1.3f);
+        add(core, {0, 1.8f, -5}, chrome, 0.65f);
+        add(ring, {0, 1.8f, -5}, cyan, 1.33f, false, 90, {1,0,0});
+        add(ring, {0, 1.8f, -5}, pink, 1.33f, false, 55, {0,0,1});
+        m_pointLights = {{{-2,2,0}, {0.05f,0.65f,1}, 12, false},
+                         {{2,2,-3}, {1,0.04f,0.3f}, 12, false},
+                         {{-2,2,-8}, {0.05f,0.65f,1}, 14, false},
+                         {{2,2,-10}, {1,0.04f,0.3f}, 14, false}};
+        m_suggestedCameraPos = {0, 2.1f, 7.5f};
+        m_suggestedCameraTarget = {0, 1.9f, -5};
+    }
+    else
+    {
+        const auto* pedestal = own(Geometry::createCylinder(0.7f, 0.75f, 48));
+        const auto* sphere = own(Geometry::createSphere(0.55f, 36, 64));
+        const auto* trim = own(Geometry::createTorus(0.63f, 0.035f, 48, 12));
+        const auto* wall = own(Geometry::createSmoothBox({6, 3, 0.2f}));
+        const auto* panel = own(Geometry::createSmoothBox({0.06f, 2.5f, 0.08f}));
+        add(wall, {0,3,-4.8f}, stone, 7);
+        for (int i = 0; i < 9; ++i)
+            add(panel, {-5.0f+1.25f*i, 3, -4.5f}, gold, 2.6f, false);
+        for (int row = 0; row < 2; ++row)
+            for (int col = 0; col < 5; ++col)
+            {
+                float x = (col - 2) * 1.9f;
+                float z = 1.0f - row * 2.8f;
+                float y = row * 0.65f;
+                add(pedestal, {x,0.375f+y,z}, stone, 0.85f);
+                if (row) add(pedestal, {x,0.375f,z}, stone, 0.85f);
+                add(trim, {x,0.73f+y,z}, gold, 0.67f, false);
+                MaterialParams sample = row ? gold : chrome;
+                sample.roughness = 0.06f + col * 0.20f;
+                add(sphere, {x,1.30f+y,z}, sample, 0.55f);
+            }
+        m_pointLights = {{{-4,4,4}, {1,0.75f,0.48f}, 32, false},
+                         {{4,4,2}, {0.48f,0.72f,1}, 28, false},
+                         {{0,5,-2}, {1,0.88f,0.7f}, 24, false}};
+        m_suggestedCameraPos = {0,4.0f,11.0f};
+        m_suggestedCameraTarget = {0,1.5f,-1};
+    }
+    m_suggestedFarPlane = 100.0f;
+    markShadowsDirty();
+}
+
 void Scene::loadModel(const std::string& path)
 {
     clear();
