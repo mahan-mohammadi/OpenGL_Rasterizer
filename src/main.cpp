@@ -55,6 +55,10 @@ namespace
         float exposureOverride = -1.0f;
         float iblOverride = -1.0f;
         bool hideSkybox = false;
+        bool bloomPyramid = false;
+        bool noBloom = false;
+        int bloomLevels = 5;
+        float bloomStrength = -1.0f;
         bool ssao = false;
         bool fxaa = false;
         bool startStylized = false;
@@ -137,6 +141,19 @@ namespace
                 if (end != value && *end == '\0' && std::isfinite(v) && v >= 0.0f)
                     options.iblOverride = v;
                 else std::cerr << "Invalid --ibl-intensity value\n";
+            }
+            else if (arg == "--bloom-pyramid") { options.bloomPyramid = true; }
+            else if (arg == "--no-bloom") { options.noBloom = true; }
+            else if (arg == "--bloom-levels" && i + 1 < argc) {
+                options.bloomLevels = std::clamp(std::atoi(argv[++i]), 1, 6);
+            }
+            else if (arg == "--bloom-strength" && i + 1 < argc) {
+                char* end = nullptr;
+                const char* value = argv[++i];
+                const float v = std::strtof(value, &end);
+                if (end != value && *end == '\0' && std::isfinite(v) && v >= 0.0f)
+                    options.bloomStrength = std::clamp(v, 0.0f, 1.0f);
+                else std::cerr << "Invalid --bloom-strength value\n";
             }
             else if (arg == "--no-skybox") { options.hideSkybox = true; }
             else if (arg == "--fxaa") { options.fxaa = true; }
@@ -466,6 +483,11 @@ int main(int argc, char* argv[])
         if (options.exposureOverride > 0.0f) renderConfig.exposure = options.exposureOverride;
         if (options.iblOverride >= 0.0f) renderConfig.iblIntensity = options.iblOverride;
         if (options.hideSkybox) renderConfig.enableSkybox = false;
+        renderConfig.bloomPyramid = options.bloomPyramid;
+        renderConfig.bloomLevels = options.bloomLevels;
+        if (options.bloomPyramid) renderConfig.enableBloom = true;
+        if (options.noBloom) renderConfig.enableBloom = false;
+        if (options.bloomStrength >= 0.0f) renderConfig.bloomStrength = options.bloomStrength;
 
         std::string validationReport;
         if (!renderer.validatePipeline(renderConfig, &validationReport))
@@ -491,6 +513,10 @@ int main(int argc, char* argv[])
         else if (options.sceneName == "neon" || options.sceneName == "gallery")
         {
             scene.loadGallery(options.sceneName == "neon");
+        }
+        else if (options.sceneName == "cavern")
+        {
+            scene.loadCrystalCavern();
         }
         else if (options.sceneName == "stylized")
         {

@@ -10,6 +10,8 @@ uniform sampler2DArray uShadowMap;
 uniform float uExposure;
 uniform int uEnableBloom;
 uniform float uBloomStrength;
+uniform int uBloomPyramid;
+uniform float uBloomNormalization;
 uniform int uEnablePosterize;
 uniform float uPosterizeLevels;
 uniform int uDebugView;
@@ -72,7 +74,10 @@ void main()
     if (uEnableBloom != 0)
     {
         vec3 bloomColor = texture(uBloomTexture, vTexCoord).rgb;
-        hdrColor = mix(hdrColor, bloomColor, uBloomStrength);
+        if (uBloomPyramid != 0)
+            hdrColor += bloomColor * (uBloomStrength * uBloomNormalization);
+        else
+            hdrColor = mix(hdrColor, bloomColor, uBloomStrength);
     }
 
     vec3 mapped = acesToneMap(hdrColor * uExposure);

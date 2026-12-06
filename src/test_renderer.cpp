@@ -266,6 +266,24 @@ int main()
             require(glGetError() == GL_NO_ERROR, "FXAA rendering has no GL errors");
             std::cout << "[PASS] FXAA render, style switching and resize\n";
 
+            RenderConfig bloomCfg = RenderConfig::realisticPreset();
+            bloomCfg.bloomPyramid = true;
+            bloomCfg.enableFXAA = true;
+            for (int levels : {1, 5, 6}) {
+                bloomCfg.bloomLevels = levels;
+                renderer.render(scene, camera, bloomCfg, width-1, height-1);
+                renderer.render(scene, camera, bloomCfg, width, height);
+                require(renderer.validatePipeline(bloomCfg, &report), "Bloom pyramid validates after resize");
+            }
+            bloomCfg.enableBloom = false;
+            renderer.render(scene, camera, bloomCfg, width, height);
+            bloomCfg.enableBloom = true;
+            bloomCfg.bloomPyramid = false;
+            renderer.render(scene, camera, bloomCfg, width, height);
+            glFinish();
+            require(glGetError() == GL_NO_ERROR, "Bloom modes render without GL errors");
+            std::cout << "[PASS] Multiscale bloom, Gaussian fallback and resize\n";
+
             // Realistic vs Stylized switching
             config.applyStylePreset(ShadingMode::PBR);
             renderer.render(scene, camera, config, width, height);
@@ -382,6 +400,20 @@ int main()
                         "New gallery showcase renders cleanly");
             }
             std::cout << "[PASS] Neon corridor and material gallery\n";
+
+            {
+                Scene cavern;
+                cavern.loadCrystalCavern();
+                cavern.update(0.0f, &pool);
+                camera.lookAt(cavern.suggestedCameraPosition(), cavern.suggestedCameraTarget());
+                RenderConfig caveCfg = RenderConfig::realisticPreset();
+                caveCfg.bloomPyramid = true;
+                caveCfg.enableSkybox = false;
+                renderer.render(cavern, camera, caveCfg, width, height);
+                require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                        "Crystal cavern renders cleanly");
+                std::cout << "[PASS] Crystal cavern showcase\n";
+            }
 
             // 8. Transparency back-to-front sorting + point-light shadow cubemaps + CSM
             {

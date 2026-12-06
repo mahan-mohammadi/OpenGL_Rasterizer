@@ -32,6 +32,8 @@ struct RenderConfig
     float ssaoStrength = 1.0f;
     bool enableSkybox = true;
     bool enableBloom = true;
+    bool bloomPyramid = false;
+    int bloomLevels = 5;
     float bloomThreshold = 1.0f;
     float bloomStrength = 0.12f;
     bool enableOutlines = false;
@@ -79,6 +81,8 @@ struct RenderConfig
     {
         const bool ssao = enableSSAO;
         const bool fxaa = enableFXAA;
+        const bool pyramid = bloomPyramid;
+        const int levels = bloomLevels;
         const float radius = ssaoRadius, strength = ssaoStrength;
         const bool wireframe = enableWireframe;
         const DebugViewMode debug = debugView;
@@ -86,6 +90,8 @@ struct RenderConfig
         enableWireframe = wireframe;
         enableSSAO = ssao;
         enableFXAA = fxaa;
+        bloomPyramid = pyramid;
+        bloomLevels = levels;
         ssaoRadius = radius;
         ssaoStrength = strength;
         debugView = debug;
@@ -93,7 +99,7 @@ struct RenderConfig
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if (bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -105,6 +111,7 @@ struct RenderConfig
 
     void sanitize()
     {
+        bloomLevels = std::clamp(bloomLevels, 1, 6);
         ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
         ssaoStrength = std::clamp(ssaoStrength, 0.0f, 3.0f);
         exposure = std::clamp(exposure, 0.05f, 10.0f);

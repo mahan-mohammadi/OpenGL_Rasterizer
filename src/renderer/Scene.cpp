@@ -765,6 +765,80 @@ void Scene::loadGallery(bool neon)
     markShadowsDirty();
 }
 
+void Scene::loadCrystalCavern()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr = mesh.get();
+        m_ownedMeshes.push_back(std::move(mesh));
+        return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat,
+                   float radius, float angle = 0.0f, glm::vec3 axis = {0,0,1}, bool shadow = true) {
+        RenderItem item;
+        item.mesh = mesh;
+        item.basePosition = pos;
+        item.material = mat;
+        item.localBounds = {glm::vec3(0), radius};
+        item.initialAngleDeg = angle;
+        item.rotationAxis = axis;
+        item.castsShadow = shadow;
+        updateItemTransform(item, 0.0f);
+        m_items.push_back(item);
+    };
+    const MaterialParams stone{{0.035f,0.042f,0.065f},0.12f,0.78f,1.0f};
+    const MaterialParams floorMat{{0.045f,0.055f,0.085f},0.35f,0.28f,1.0f};
+    const auto* floor = own(Geometry::createPlane(24,30));
+    const auto* rock = own(Geometry::createCrystal(1.7f,5.6f,7));
+    const auto* rubble = own(Geometry::createCrystal(0.65f,0.85f,5));
+    const auto* tall = own(Geometry::createCrystal(0.62f,4.0f,6));
+    const auto* medium = own(Geometry::createCrystal(0.40f,2.5f,6));
+    const auto* small = own(Geometry::createCrystal(0.23f,1.3f,6));
+    add(floor,{0,0,-5},floorMat,20,0,{0,0,1},false);
+    for (int i=0;i<7;++i) {
+        float z=3.0f-2.7f*i;
+        for (float side : {-1.0f,1.0f}) {
+            add(rock,{side*(5.2f+0.35f*std::sin(float(i))),2.1f,z},stone,3.3f,
+                side*(12.0f+5.0f*(i%3)),{0,0,1});
+            add(rubble,{side*3.8f,0.30f,z+0.5f},stone,0.8f,25.0f*i,{1,0,1});
+            add(rock,{side*3.8f,6.1f,z},stone,3.3f,side*52.0f,{0,0,1});
+        }
+    }
+    for (int i=0;i<5;++i)
+        add(rock,{(i-2)*2.1f,2.3f,-15},stone,3.3f,18.0f*(i-2),{0,0,1});
+    const glm::vec3 colors[]={{0.04f,0.62f,1.0f},{0.55f,0.08f,1.0f},{1.0f,0.35f,0.045f}};
+    auto cluster = [&](glm::vec3 p, int color, float angle) {
+        MaterialParams crystal;
+        crystal.albedo = colors[color];
+        crystal.metallic = 0.3f;
+        crystal.roughness = 0.18f;
+        crystal.emissive = colors[color]*3.5f;
+        add(tall,p+glm::vec3(0,1.85f,0),crystal,2.2f,angle,{0,0,1},false);
+        for (int i=0;i<5;++i) {
+            const float a=glm::two_pi<float>()*float(i)/5.0f;
+            const glm::vec3 radial(std::cos(a),0,std::sin(a));
+            const glm::vec3 axis(radial.z,0,-radial.x);
+            add(medium,p+radial*0.68f+glm::vec3(0,1.04f,0),crystal,1.4f,30,axis,false);
+            add(small,p+radial*1.25f+glm::vec3(0,0.48f,0),crystal,0.75f,42,axis,false);
+        }
+    };
+    cluster({-2.7f,0,0.2f},0,-12);
+    cluster({2.8f,0,-3.0f},1,15);
+    cluster({-2.3f,0,-7.2f},2,-8);
+    cluster({2.7f,0,-11.0f},0,12);
+    cluster({-0.7f,0,-12.7f},1,-10);
+    m_directionalLight.intensity = 0.12f;
+    m_directionalLight.cascadeMaxDistance = 45.0f;
+    m_pointLights = {{{-2.4f,2.0f,0.6f},colors[0],14,false},
+                     {{2.5f,2.0f,-3.0f},colors[1],16,false},
+                     {{-2.0f,1.8f,-7.0f},colors[2],13,false},
+                     {{1.7f,2.0f,-11.0f},colors[0],18,false}};
+    m_suggestedCameraPos = {0,2.4f,7.8f};
+    m_suggestedCameraTarget = {0,1.7f,-6};
+    m_suggestedFarPlane = 80.0f;
+    markShadowsDirty();
+}
+
 void Scene::loadModel(const std::string& path)
 {
     clear();

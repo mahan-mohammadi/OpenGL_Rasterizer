@@ -45,6 +45,10 @@ PostProcessor::PostProcessor(PostProcessor&& other) noexcept
       m_displayTexture(std::exchange(other.m_displayTexture, 0)),
       m_fullscreenVao(std::exchange(other.m_fullscreenVao, 0))
 {
+    for (int i = 0; i < PyramidLevels; ++i) {
+        m_pyramidFbo[i] = std::exchange(other.m_pyramidFbo[i], 0);
+        m_pyramidTex[i] = std::exchange(other.m_pyramidTex[i], 0);
+    }
     for (int i = 0; i < 2; ++i)
     {
         m_colorBuffers[i] = std::exchange(other.m_colorBuffers[i], 0);
@@ -71,6 +75,10 @@ PostProcessor& PostProcessor::operator=(PostProcessor&& other) noexcept
         m_displayTexture = std::exchange(other.m_displayTexture, 0);
         m_fullscreenVao = std::exchange(other.m_fullscreenVao, 0);
 
+        for (int i = 0; i < PyramidLevels; ++i) {
+            m_pyramidFbo[i] = std::exchange(other.m_pyramidFbo[i], 0);
+            m_pyramidTex[i] = std::exchange(other.m_pyramidTex[i], 0);
+        }
         for (int i = 0; i < 2; ++i)
         {
             m_colorBuffers[i] = std::exchange(other.m_colorBuffers[i], 0);
@@ -128,6 +136,14 @@ bool PostProcessor::validate(std::string* outReason) const
         }
     }
 
+    for (int i = 0; i < PyramidLevels; ++i) {
+        glBindFramebuffer(GL_FRAMEBUFFER, m_pyramidFbo[i]);
+        if (!m_pyramidFbo[i] || !m_pyramidTex[i] || glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            if (outReason) *outReason = "Bloom pyramid framebuffer incomplete";
+            return false;
+        }
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, m_displayFbo);
     const bool displayOK = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -213,6 +229,26 @@ void PostProcessor::createResources()
         }
     }
 
+    glGenFramebuffers(PyramidLevels, m_pyramidFbo);
+    glGenTextures(PyramidLevels, m_pyramidTex);
+    for (int i = 0; i < PyramidLevels; ++i) {
+        glBindFramebuffer(GL_FRAMEBUFFER, m_pyramidFbo[i]);
+        glBindTexture(GL_TEXTURE_2D, m_pyramidTex[i]);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F,
+                     std::max(1, m_width >> (i+1)), std::max(1, m_height >> (i+1)),
+                     0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_pyramidTex[i], 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            destroyResources();
+            throw std::runtime_error("Bloom pyramid framebuffer incomplete");
+        }
+    }
+
     glGenFramebuffers(1, &m_displayFbo);
     glBindFramebuffer(GL_FRAMEBUFFER, m_displayFbo);
     glGenTextures(1, &m_displayTexture);
@@ -236,6 +272,9 @@ void PostProcessor::createResources()
 
 void PostProcessor::destroyResources()
 {
+    glDeleteFramebuffers(PyramidLevels, m_pyramidFbo);
+    glDeleteTextures(PyramidLevels, m_pyramidTex);
+    for (int i = 0; i < PyramidLevels; ++i) m_pyramidFbo[i] = m_pyramidTex[i] = 0;
     if (m_displayFbo) glDeleteFramebuffers(1, &m_displayFbo);
     if (m_displayTexture) glDeleteTextures(1, &m_displayTexture);
     m_displayFbo = m_displayTexture = 0;
@@ -286,11 +325,40 @@ void PostProcessor::endScenePassAndRender(
     bool firstIteration = true;
     constexpr int blurPasses = 10;
 
-    if (config.enableBloom && config.debugView == DebugViewMode::None)
+    const int levels = std::clamp(config.bloomLevels, 1, PyramidLevels);
+    const bool pyramid = config.bloomPyramid && config.enableBloom && config.debugView == DebugViewMode::None;
+    if (pyramid) {
+        blurShader.use();
+        blurShader.setInt("uImage", 0);
+        blurShader.setInt("uFilter", 1);
+        glActiveTexture(GL_TEXTURE0);
+        glDisable(GL_BLEND);
+        for (int i = 0; i < levels; ++i) {
+            glBindFramebuffer(GL_FRAMEBUFFER, m_pyramidFbo[i]);
+            glViewport(0, 0, std::max(1, m_width >> (i+1)), std::max(1, m_height >> (i+1)));
+            glBindTexture(GL_TEXTURE_2D, i == 0 ? m_colorBuffers[1] : m_pyramidTex[i-1]);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        // Accumulate coarse halos into finer levels without sampling the destination.
+        blurShader.setInt("uFilter", 2);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFunc(GL_ONE, GL_ONE);
+        for (int i = levels-2; i >= 0; --i) {
+            glBindFramebuffer(GL_FRAMEBUFFER, m_pyramidFbo[i]);
+            glViewport(0, 0, std::max(1, m_width >> (i+1)), std::max(1, m_height >> (i+1)));
+            glBindTexture(GL_TEXTURE_2D, m_pyramidTex[i+1]);
+            glDrawArrays(GL_TRIANGLES, 0, 3);
+        }
+        glDisable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    else if (config.enableBloom && config.debugView == DebugViewMode::None)
     {
         glViewport(0, 0, m_bloomWidth, m_bloomHeight);
         blurShader.use();
         blurShader.setInt("uImage", 0);
+        blurShader.setInt("uFilter", 0);
 
         for (int i = 0; i < blurPasses; ++i)
         {
@@ -324,6 +392,8 @@ void PostProcessor::endScenePassAndRender(
     postShader.setFloat("uExposure", config.exposure);
     postShader.setInt("uEnableBloom", config.enableBloom ? 1 : 0);
     postShader.setFloat("uBloomStrength", config.bloomStrength);
+    postShader.setInt("uBloomPyramid", pyramid ? 1 : 0);
+    postShader.setFloat("uBloomNormalization", 1.0f / float(levels));
     postShader.setInt("uEnablePosterize", config.enablePosterize ? 1 : 0);
     postShader.setFloat("uPosterizeLevels", config.posterizeLevels);
     postShader.setInt("uDebugView", static_cast<int>(config.debugView));
@@ -331,7 +401,7 @@ void PostProcessor::endScenePassAndRender(
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, m_colorBuffers[0]);
     glActiveTexture(GL_TEXTURE1);
-    glBindTexture(GL_TEXTURE_2D, m_pingpongBuffers[horizontal ? 0 : 1]);
+    glBindTexture(GL_TEXTURE_2D, pyramid ? m_pyramidTex[0] : m_pingpongBuffers[horizontal ? 0 : 1]);
     glActiveTexture(GL_TEXTURE2);
     glBindTexture(GL_TEXTURE_2D, m_colorBuffers[1]);
     glActiveTexture(GL_TEXTURE3);

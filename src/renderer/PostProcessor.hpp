@@ -47,6 +47,10 @@ private:
     GLuint m_pingpongFbo[2] = {0, 0};
     GLuint m_pingpongBuffers[2] = {0, 0};
 
+    static constexpr int PyramidLevels = 6;
+    GLuint m_pyramidFbo[PyramidLevels]{};
+    GLuint m_pyramidTex[PyramidLevels]{};
+
     GLuint m_displayFbo = 0;
     GLuint m_displayTexture = 0;
     GLuint m_fullscreenVao = 0;

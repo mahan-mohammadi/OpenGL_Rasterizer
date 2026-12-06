@@ -383,6 +383,8 @@ void Renderer::render(
         m_shadowMap.depthTexture(),
         m_ssaoActive ? m_ssao.texture() : 0
     );
+    if (safeConfig.enableBloom && safeConfig.debugView == DebugViewMode::None)
+        m_stats.drawCalls += safeConfig.bloomPyramid ? 2 * safeConfig.bloomLevels - 1 : 10;
     ++m_stats.drawCalls; // fullscreen post-process pass
     if (safeConfig.enableFXAA && safeConfig.debugView == DebugViewMode::None)
         ++m_stats.drawCalls;
