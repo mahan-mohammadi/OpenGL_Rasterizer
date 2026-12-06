@@ -1,292 +1,290 @@
 # OpenGL Real-Time Renderer
 
-A C++20 real-time 3D rasterization renderer built from the ground up on Linux using OpenGL 3.3 Core. The renderer supports both **physically based realistic rendering** and **stylized toon rendering** through a single unified, configuration-driven pipeline rather than separate rendering engines.
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C) ![OpenGL](https://img.shields.io/badge/OpenGL-3.3_Core-5586A4) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey) ![Milestone](https://img.shields.io/badge/milestone-9_complete-success)
 
----
-
-## Features
-
-- **Core Graphics Pipeline (OpenGL 3.3 Core):** Custom shader compilation/linking, VAO/VBO/EBO mesh abstraction, depth testing, and face culling.
-- **Interactive 3D Camera:** Free-fly camera with keyboard movement, mouse look, and scroll-wheel FOV zoom.
-- **Asset Loading:** Multi-mesh 3D model importing (`.glb`, `.gltf`, `.obj`, etc.) via Assimp with texture and embedded image loading via `stb_image`.
-- **Dual Visual Styles (`RenderConfig`):**
-  - **Realistic Mode (PBR):** Cook-Torrance GGX metallic-roughness shading, tangent-space normal mapping, split-sum Image-Based Lighting (IBL) with procedural HDR sky or equirectangular `.hdr` environments, directional and point lighting, HDR rendering (`GL_RGBA16F`), quarter-resolution ping-pong Gaussian bloom, ACES filmic tone mapping, and sRGB gamma correction.
-  - **Stylized Mode (Toon):** Quantized cel-shading bands, IBL-tinted ambient lighting, rim lighting, stencil-masked clip-space inverted-hull outlines, and configurable post-gamma posterization.
-- **Shadow Mapping:** 3-cascade directional Cascaded Shadow Maps (`GL_TEXTURE_2D_ARRAY`, 2048x2048 per cascade with texel snapping and 3x3 PCF) plus dynamic omnidirectional point-light cubemap shadow maps (`GL_TEXTURE_CUBE_MAP`, 20-sample PCF) with dirty-version caching for static scenes.
-- **Transparency & Alpha Blending:** Separate opaque (front-to-back Early-Z) and transparent (back-to-front painter's order) render queues with `GL_BLEND` and double-sided material support.
-- **HDR Post-Processing Pipeline:** Multi-target HDR framebuffer (`COLOR_ATTACHMENT0` scene + `COLOR_ATTACHMENT1` bright pass) with `GL_DEPTH24_STENCIL8` attachment and automatic window resize handling.
-
----
+A Linux-first C++20 graphics renderer exploring physically based lighting, non-photorealistic shading and cinematic post-processing through a shared OpenGL forward pipeline. Built as a graphics programming project with procedural scenes, imported models, CPU parallelism, explicit GPU resource ownership and reproducible performance experiments.
 
 ## Showcase
 
-### Demonstration Video
+| Physically based rendering | Stylized rendering |
+| --- | --- |
+| ![Realistic studio](showcase/screenshots/realistic_1080p.png) | ![Toon sanctuary](showcase/screenshots/stylized_1080p.png) |
 
-<video src="showcase/demo.mp4" controls muted loop width="100%"></video>
 
-[Watch / Download 720p Demonstration Video (`showcase/demo.mp4`)](showcase/demo.mp4)
 
-### Visual Style Comparison (Same Scene & Renderer)
+### Cinematic Showcases
 
-| Realistic PBR Mode | Stylized Toon Mode |
+| Neon Corridor | Material Gallery |
 |---|---|
-| ![Realistic PBR Studio (1080p)](showcase/screenshots/realistic_1080p.png) | ![Realistic Scene in Stylized Toon Mode (1080p)](showcase/screenshots/style_comparison_stylized_1080p.png) |
+| ![Neon](showcase/screenshots/neon.png) | ![Gallery](showcase/screenshots/gallery.png) |
 
-### Stylized Crystal Sanctuary
+| Crystal Cavern | Ancient Temple |
+|---|---|
+| ![Cavern](showcase/screenshots/cavern.png) | ![Temple](showcase/screenshots/temple.png) |
 
-![Stylized Crystal Sanctuary (1080p)](showcase/screenshots/stylized_1080p.png)
 
-- **4K Captures:** [Realistic PBR Studio (3840x2160)](showcase/screenshots/realistic_4k.png) · [Stylized Crystal Sanctuary (3840x2160)](showcase/screenshots/stylized_4k.png)
+[Demo video](showcase/demo.mp4) · [4K PBR capture](showcase/screenshots/realistic_4k.png) · [4K Toon capture](showcase/screenshots/stylized_4k.png) · [Same-scene Toon comparison](showcase/screenshots/style_comparison_stylized_1080p.png)
 
----
+| Scene | CLI | Focus |
+| --- | --- | --- |
+| Demo | `--scene demo` | Basic geometry and lighting |
+| Realistic PBR Studio | `--scene realistic` | Metallic materials, IBL, shadows and transparency |
+| Crystal Sanctuary | `--scene stylized --stylized` | Cel shading, outlines and rim lighting |
+| Neon Corridor | `--scene neon` | Colored lights, emissive geometry and bloom |
+| Material Gallery | `--scene gallery` | Metal and roughness variation under studio illumination |
+| Crystal Cavern | `--scene cavern` | Faceted emissive crystals and multiscale glow |
+| Ancient Temple | `--scene temple` | Classical architecture and contact-hardening shadows |
+| Stress | `--scene stress` | Culling and CPU workload testing |
 
-## Rendering Pipeline
+All built-in scenes can be rendered without external model downloads. Geometry selection and shading style are independent.
 
-Both realistic and stylized scenes execute through `Renderer` across a unified forward pipeline:
+## Capabilities
 
-1. **Shadow Passes *(cached when static)*:** Renders 3-cascade directional depth into `ShadowMap` (`depth.vert` / `depth.frag`) and omnidirectional depth for shadow-casting point lights into `PointShadowMap` (`point_depth.vert` / `point_depth.frag`) whenever scene geometry, camera frustum, or light positions change.
-2. **HDR Geometry Pass (Opaque):** Renders opaque `Scene` items front-to-back into a floating-point framebuffer (`scene.vert` / `scene.frag`) with tangent-space normal/metallic-roughness/AO/emissive maps, split-sum IBL (`uIrradianceMap`, `uPrefilterMap`, `uBrdfLUT`), CSM + point-light PCF shadows, and bright-pass extraction above `bloomThreshold`. When outlines are enabled, this pass also writes a mask to the stencil buffer.
-3. **Outline Pass *(Stylized mode)*:** Renders front-culled, clip-space extruded opaque geometry (`outline.vert` / `outline.frag`) masked against the stencil buffer so outlines never overwrite mesh interiors.
-4. **Skybox Pass *(Realistic mode)*:** Renders the precomputed HDR environment cubemap (`skybox.vert` / `skybox.frag`) into the HDR framebuffer behind opaque geometry.
-5. **Transparent Pass:** Renders alpha-blended items back-to-front over opaque geometry and the skybox using `GL_SRC_ALPHA` / `GL_ONE_MINUS_SRC_ALPHA` blending.
-6. **Bloom Pass *(Realistic mode)*:** Applies a separable two-pass Gaussian blur (`fullscreen.vert` / `blur.frag`) at quarter resolution using ping-pong framebuffers.
-7. **Post-Processing Pass:** Draws a fullscreen triangle (`fullscreen.vert` / `postprocess.frag`) to the default framebuffer, combining bloom, exposure, ACES tone mapping, sRGB gamma correction, and optional posterization.
+- **Materials and lighting:** Cook–Torrance GGX metallic/roughness PBR, tangent-space normal maps, material AO and emission, directional and point lights, split-sum IBL with irradiance, prefiltered environment maps and a BRDF LUT.
+- **Stylization:** Toon lighting bands, rim lighting, stencil-masked inverted-hull outlines and posterization.
+- **Shadows:** Three 2048 × 2048 directional cascades with texel snapping, fixed-radius PCF or optional PCSS; cached point-light cubemap shadows with PCF.
+- **Ambient occlusion:** Optional half-resolution SSAO using depth and geometric normals, 16 samples and bilateral filtering; applied to indirect diffuse lighting.
+- **Post-processing:** Floating-point HDR targets, quarter-resolution Gaussian bloom or optional 1–6-level threshold-based multiscale bloom, exposure, ACES tone mapping, display gamma correction and optional FXAA.
+- **Scene and assets:** Procedural meshes, Assimp model import (OBJ, glTF, GLB), texture loading through stb_image, Radiance HDR environments with procedural fallback, sorted alpha blending and double-sided materials.
+- **Engineering:** Move-only RAII OpenGL resources, framebuffer resizing and validation, frustum culling, reusable CPU worker pool, debug views, screenshots, orbit capture and CPU/GPU telemetry.
 
----
+## Build
 
-## Dependencies
+Requirements: C++20 compiler, CMake 3.20+, OpenGL 3.3 Core, GLFW, Assimp, GLM and stb. GLAD is included in the repository.
 
-- **Compiler:** C++20 compatible compiler (GCC or Clang)
-- **Build System:** CMake 3.20+ (with Ninja or Make)
-- **Libraries:**
-  - `glfw3` (3.3+)
-  - `assimp`
-  - `glm`
-  - `stb` (`stb_image.h`)
-  - `GLAD` (vendored in `external/glad`)
+Arch Linux:
 
-### Example Package Installation (Arch Linux)
-
-```bash
+```sh
 sudo pacman -S cmake ninja glfw assimp glm stb
 ```
 
-### Example Package Installation (Ubuntu / Debian)
+Ubuntu / Debian:
 
-```bash
-sudo apt install cmake ninja-build libglfw3-dev libassimp-dev libglm-dev libstb-dev
+```sh
+sudo apt install build-essential cmake ninja-build libglfw3-dev libassimp-dev libglm-dev libstb-dev
 ```
 
----
-
-## Build & Run
-
-### Configure and Build (Release)
-
-```bash
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+```sh
+git clone https://github.com/mahan-mohammadi/OpenGL_Rasterizer.git
+cd OpenGL_Rasterizer
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
-```
-
-*(Omit `-G Ninja` if you prefer GNU Make.)*
-
-### Run Default Demo Scene (PBR / Toon Cubes)
-
-```bash
+./build/test_renderer
 ./build/renderer
 ```
 
-### Run with an Imported 3D Model
+For imported assets: `./build/renderer /path/to/model.glb`.
 
-```bash
-./build/renderer /path/to/model.glb
+On supported NVIDIA hybrid systems, try `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDOR_LIBRARY_NAME=nvidia ./build/renderer` and check the reported GL renderer.
+
+## Quick start
+
+```sh
+# Lightweight image-quality upgrade
+./build/renderer --scene realistic --fxaa
+
+# Cinematic emissive scene
+./build/renderer --scene cavern --fxaa --bloom-pyramid \
+    --bloom-levels 5 --bloom-strength 0.3 \
+    --exposure 0.85 --ibl-intensity 0.15 --no-skybox
+
+# Directional soft shadows
+./build/renderer --scene temple --fxaa --pcss \
+    --shadow-light-angle 2.0 --bloom-pyramid
+
+# Inspect ambient occlusion
+./build/renderer --scene realistic --ssao --inspect ao
 ```
 
-### Run Multithreading Scaling Benchmark (Release)
+### HDR environments
 
-```bash
-./build/bench_multithreading 50000 60
+Download Radiance `.hdr` maps separately (for example from [Poly Haven](https://polyhaven.com/hdris), whose assets are CC0). OpenEXR is not currently supported. The following example uses [Studio Small 03](https://polyhaven.com/a/studio_small_03):
+
+```sh
+mkdir -p assets/hdri
+curl -fL https://dl.polyhaven.org/file/ph-assets/HDRIs/hdr/1k/studio_small_03_1k.hdr \
+    -o assets/hdri/studio_small_03_1k.hdr
+./build/renderer --scene gallery --fxaa \
+    --env assets/hdri/studio_small_03_1k.hdr \
+    --exposure 0.8 --ibl-intensity 1.0 --no-skybox
 ```
 
-Optional CLI flags for `./build/renderer`: `--scene <demo|realistic|stylized|stress>`, `--env /path/to/environment.hdr` (equirectangular HDR IBL map), `--stylized` (start in Stylized Toon mode), `--threads N` (worker pool thread count), `--stress N` (load `N`-object benchmark scene), `--width W --height H` (window resolution, e.g. 1920x1080 or 3840x2160), `--screenshot out.png` (save PNG capture), `--record-demo dir` (capture 180-frame showcase orbit sequence), `--wireframe`, `--normals`, `--inspect <final|shadow|hdr|bloom>`, `--stats` (print telemetry on exit), and `--frames N` (render `N` frames and exit).
+Other tested environments: [Empty Warehouse 01](https://polyhaven.com/a/empty_warehouse_01) and [Industrial Sunset](https://polyhaven.com/a/industrial_sunset). Missing or unreadable maps fall back to the procedural HDR environment.
 
-### Run Milestone 7 Verification Suite
+## Command-line reference
 
-```bash
-./build/test_renderer
-```
+| Option | Description |
+| --- | --- |
+| `--scene NAME` | `demo`, `realistic`, `stylized`, `neon`, `gallery`, `cavern`, `temple`, `stress` |
+| `--stylized` | Start in Toon mode |
+| `--env PATH` | Equirectangular Radiance HDR environment |
+| `--exposure X` | Exposure override (positive, clamped to 0.05–10) |
+| `--ibl-intensity X` | Nonnegative environment lighting multiplier |
+| `--no-skybox` | Hide environment background, retain IBL |
+| `--fxaa` | Enable FXAA |
+| `--ssao` | Enable SSAO |
+| `--pcss` | Enable directional PCSS |
+| `--shadow-light-angle X` | Light angular radius in degrees (0.1–8; default 2) |
+| `--bloom-pyramid` | Select multiscale bloom instead of Gaussian |
+| `--bloom-levels N` | Pyramid depth (1–6; default 5) |
+| `--bloom-strength X` | Bloom strength (0–1) |
+| `--no-bloom` | Disable bloom |
+| `--width W --height H` | Requested window size; actual framebuffer can differ |
+| `--threads N` | CPU worker count |
+| `--stress N` | Stress scene object count |
+| `--frames N` | Exit after N frames |
+| `--stats` | Print performance telemetry |
+| `--screenshot PATH` | Save PNG |
+| `--record-demo DIR` | Capture showcase orbit sequence |
+| `--wireframe` / `--normals` | Geometry diagnostic views |
+| `--inspect NAME` | `final`, `shadow`, `hdr`, `bloom`, `normals`, `ao` |
 
-### Hybrid GPU Laptops (NVIDIA PRIME Offload on Linux)
+SSAO, FXAA, PCSS and pyramid bloom are opt-in. Gaussian bloom remains the realistic preset's default; the Toon preset disables bloom. Runtime style changes can reset some exposure, bloom and environment settings.
 
-On Optimus / hybrid-graphics systems, launch with NVIDIA PRIME offload variables to ensure OpenGL uses the discrete GPU instead of the integrated GPU:
-
-```bash
-__NV_PRIME_RENDER_OFFLOAD=1 \
-__GLX_VENDOR_LIBRARY_NAME=nvidia \
-__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json \
-./build/renderer /path/to/model.glb
-```
-
----
-
-## Controls
+### Keyboard controls
 
 | Input | Action |
-|---|---|
-| `W` / `A` / `S` / `D` | Move camera horizontally |
-| `Q` / `E` | Move camera down / up (`Shift` for 3x speed) |
-| `R` | Reset camera to scene framing |
-| Mouse | Look around |
-| Scroll Wheel | Zoom (adjust FOV) |
-| `1` / `2` | Switch to **Realistic PBR** / **Stylized Toon** preset |
-| `Tab` | Toggle between **Realistic PBR** and **Stylized Toon** presets |
-| `3` / `0` | Final composited render view |
-| `4` / `Z` | Toggle wireframe rendering mode |
-| `5` / `N` | Toggle normal visualization |
-| `6` / `7` / `8` | Inspect **Shadow Map** / **HDR Color Buffer** / **Bloom Bright Pass** |
-| `F1` / `F2` | Switch between primary demo (or imported model) and 10,000-object stress scene |
-| `F3` / `F4` | Switch to **Realistic PBR Studio** / **Stylized Crystal Sanctuary** showcase scenes |
-| `F12` | Save PNG screenshot |
-| `P` | Print live CPU/GPU frame time, draw calls, and FPS telemetry |
-| `[` / `]` | Decrease / increase HDR exposure |
-| `Esc` | Quit |
+| --- | --- |
+| W/A/S/D, Q/E | Fly horizontally, down/up |
+| Shift | Faster movement |
+| Mouse / scroll | Look / FOV |
+| R | Reset camera |
+| 1 / 2 / Tab | PBR / Toon / toggle |
+| 3 or 0 | Final view |
+| 4 or Z | Wireframe |
+| 5 or N | Normals |
+| 6 / 7 / 8 | Shadow / HDR / bloom inspection |
+| F1 / F2 | Demo or imported model / stress scene |
+| F3 / F4 | Realistic studio / crystal sanctuary |
+| F12 | Screenshot |
+| P | Telemetry |
+| [ / ] | Exposure adjustment |
+| Esc | Exit |
 
----
+## Rendering architecture
 
-## Project Structure
-
-```text
-.
-├── CMakeLists.txt
-├── assets/
-│   └── shaders/
-│       ├── blur.frag                    # Separable Gaussian blur for bloom
-│       ├── brdf_lut.frag                # Split-sum BRDF integration LUT generator
-│       ├── cubemap.vert                 # Cubemap face capture vertex shader
-│       ├── depth.frag                   # Shadow map depth fragment shader
-│       ├── depth.vert                   # Shadow map depth vertex shader
-│       ├── env_procedural.frag          # Procedural HDR sky/studio environment
-│       ├── equirect_to_cubemap.frag     # Equirectangular HDR to cubemap converter
-│       ├── fullscreen.vert              # Attribute-less fullscreen triangle vertex shader
-│       ├── irradiance_convolution.frag  # Diffuse IBL irradiance cubemap convolution
-│       ├── outline.frag                 # Stylized outline fragment shader
-│       ├── outline.vert                 # Clip-space extruded outline vertex shader
-│       ├── point_depth.frag             # Omnidirectional point-light depth fragment shader
-│       ├── point_depth.vert             # Omnidirectional point-light depth vertex shader
-│       ├── postprocess.frag             # Bloom composite, ACES tone mapping, gamma, posterize
-│       ├── prefilter_env.frag           # Specular IBL GGX importance-sampled prefilter
-│       ├── scene.frag                   # Unified PBR + Toon shading, normal maps, IBL, PCF shadows
-│       ├── scene.vert                   # World-space transform, TBN, light-space projection
-│       ├── skybox.frag                  # HDR environment skybox fragment shader
-│       ├── skybox.vert                  # HDR environment skybox vertex shader
-│       ├── triangle.frag                # Initial milestone shader (legacy)
-│       └── triangle.vert                # Initial milestone shader (legacy)
-├── external/
-│   └── glad/                            # Vendored OpenGL 3.3 Core loader
-├── showcase/
-│   ├── demo.mp4                         # 6-second 720p demonstration video
-│   └── screenshots/                     # 1080p & 4K showcase captures
-└── src/
-    ├── bench_multithreading.cpp         # CPU scaling & consistency benchmark (50k objects)
-    ├── main.cpp                         # Window setup, input handling, and application loop
-    ├── test_renderer.cpp                # Milestone 7 validation & render-target test suite
-    └── renderer/
-        ├── Camera.cpp / .hpp
-        ├── Frustum.hpp                  # View-frustum plane extraction & sphere culling
-        ├── GLResource.hpp               # Move-only RAII OpenGL handle wrappers
-        ├── Geometry.cpp / .hpp          # Procedural mesh generators (sphere, torus, crystal, etc.)
-        ├── IBL.cpp / .hpp               # Procedural/HDR environment & IBL map baking
-        ├── Mesh.cpp / .hpp
-        ├── Model.cpp / .hpp
-        ├── PointShadowMap.cpp / .hpp    # Omnidirectional point-light shadow cubemaps
-        ├── PostProcessor.cpp / .hpp
-        ├── RenderConfig.hpp             # Visual style presets and material parameters
-        ├── Renderer.cpp / .hpp          # Render pass orchestration and shadow caching
-        ├── Scene.cpp / .hpp             # Scene lights, render items, and shadow dirty state
-        ├── Shader.cpp / .hpp
-        ├── ShadowMap.cpp / .hpp
-        └── ThreadPool.cpp / .hpp        # Reusable std::jthread worker pool
+```mermaid
+flowchart TD
+    A[Scene update and CPU culling] --> B[Directional and point-light shadows]
+    B --> C{SSAO enabled?}
+    C -->|Yes| D[Depth and normal prepass]
+    D --> E[Half-resolution AO and bilateral filter]
+    E --> F[Forward HDR opaque shading]
+    C -->|No| F
+    F --> G[Optional outlines, skybox and sorted transparency]
+    G --> H[Gaussian or multiscale bloom]
+    H --> I[Exposure, ACES, gamma and optional posterization]
+    I --> J[Optional FXAA]
+    J --> K[Display framebuffer]
 ```
 
----
+The diagram describes the final-image path; debug views can bypass post-processing. PCSS changes shadow sampling during scene shading, not the number of geometry passes. The pyramid progressively downsamples the bright-pass buffer and accumulates filtered upsampled levels before compositing with the HDR scene.
 
-## Roadmap & Known Limitations
+| Component | Responsibility |
+| --- | --- |
+| `Renderer` | Pass orchestration, scene culling and draw submission |
+| `RenderConfig` | Visual presets and effect settings |
+| `Scene`, `Geometry` | Scene construction and procedural meshes |
+| `Mesh`, `Model`, `Shader` | Geometry, asset and shader abstractions |
+| `IBL` | Environment and split-sum lighting precomputation |
+| `ShadowMap`, `PointShadowMap` | Directional cascades and point-light cubemaps |
+| `SSAO` | Depth-normal prepass and occlusion filtering |
+| `PostProcessor` | HDR composition, bloom and FXAA |
+| `GLResource` | Resource ownership |
+| `ThreadPool`, `Frustum` | CPU parallel work and visibility |
 
-### Completed
-- [x] **Milestone 1:** CMake setup, GLFW/GLAD initialization, basic shader & VAO/VBO pipeline
-- [x] **Milestone 2:** 3D transformations, depth testing, face culling, interactive camera
-- [x] **Milestone 3:** Indexed meshes, `stb_image` textures, Assimp model loading
-- [x] **Milestone 4:** PBR (Cook-Torrance GGX) and stylized toon shading + stencil-masked outlines
-- [x] **Milestone 5:** Shadow mapping, HDR framebuffer, bloom, ACES tone mapping, gamma correction
-- [x] **Milestone 6 — CPU Multithreading:**
-  - [x] Establish a single-threaded performance baseline before introducing multithreading.
-  - [x] Measure frame time and CPU time at different worker counts.
-  - [x] Compare single-threaded and multithreaded performance using the same scene and workload.
-  - [x] Measure scaling efficiency and identify when additional threads stop helping.
-  - [x] Verify that output remains consistent across different thread counts.
+## Performance
 
-- [x] **Milestone 7 — Renderer Architecture and Optimization:**
-  - [x] Ensure reliable resource lifetime management for textures, buffers, framebuffers, and shaders.
-  - [x] Handle window resizing, including framebuffer attachments and camera projection.
-  - [x] Handle missing assets and shader compilation failures gracefully.
-  - [x] Make it easy to switch between the stylized and realistic scenes.
-  - [x] Record CPU frame time, GPU frame time, draw calls, and frame rate.
-  - [x] Validate framebuffer and render-pass configurations.
-  - [x] Add a wireframe rendering mode.
-  - [x] Add normal visualization.
-  - [x] Add ways to inspect render targets, such as the shadow map and HDR color buffer.
-  - [x] Test the renderer with a scene containing many objects.
+Milestone 9 measurements on a ThinkPad P50 with Mesa Intel HD Graphics P530 (SKL GT2), actual framebuffer **1153 × 1254**, 300 frames per run. These are individual reported runs, not medians or guaranteed performance. Compare configurations within each scene; telemetry averaging and GPU clock variation can affect results.
 
-- [x] **Milestone 8 — Final Showcase and Validation:**
-  - [x] Create a polished stylized scene.
-  - [x] Create a polished realistic scene.
-  - [x] Demonstrate configurable visual styles using the same renderer.
-  - [x] Record a short demonstration video.
-  - [x] Capture screenshots at 1080p and 4K.
-  - [x] Document hardware, graphics settings, and performance measurements.
-  - [x] Verify that the project builds from a clean checkout.
-  - [x] Document known limitations.
+### Realistic PBR Studio
 
-### Scope Guidance (Out of Scope)
-- Vulkan or DirectX support
-- A custom scene editor
-- An entity-component system
-- Deferred rendering
-- A custom physics engine
-- A large resource manager
-- GPU compute or GPU-based multithreading
+| Configuration | FPS | CPU ms | GPU ms | Draws |
+| --- | ---: | ---: | ---: | ---: |
+| Baseline | 47.63 | 1.06 | 20.60 | 209 |
+| FXAA | 43.99 | 1.06 | 21.56 | 210 |
+| SSAO | 37.51 | 1.29 | 26.24 | 242 |
+| Both | 35.96 | 1.28 | 31.59 | 243 |
 
-### Milestone 6 Benchmarks (CPU Multithreading)
+FXAA added 0.96 ms; SSAO alone added 5.64 ms. Combined overhead was higher than the sum of separate costs in this run. These measurements predate the bloom draw-count telemetry correction.
 
-Measured in `Release` (`-O3 -DNDEBUG`) on **Intel Xeon E3-1505M v5 @ 2.80GHz** (4 physical cores / 8 hardware threads) with **Mesa Intel HD Graphics P530 (SKL GT2)** at `1280x720`, running `./build/bench_multithreading 50000 60` (`50,000` dynamic objects, `3,897` visible after frustum culling, `60` measured frames after 5 warmup frames):
+### Crystal Cavern — bloom comparison (FXAA enabled)
 
-| Threads | Scene Update (ms) | Frustum Cull (ms) | Parallel CPU Work (ms) | Wall Frame (ms) | FPS | CPU Speedup | Scaling Efficiency | Output Consistency |
-|---|---|---|---|---|---|---|---|---|
-| 1 (baseline) | 3.720 | 1.215 | 4.935 | 11.245 | 88.9 | 1.00x | 100.0% | PASS (`pxDiff=0`) |
-| 2 | 2.680 | 1.116 | 3.796 | 10.571 | 94.6 | 1.30x | 65.0% | PASS (`pxDiff=0`) |
-| 4 | 1.796 | 0.998 | 2.794 | 10.603 | 94.3 | 1.77x | 44.1% | PASS (`pxDiff=0`) |
-| 8 | 1.207 | 0.811 | 2.018 | 9.280 | 107.8 | 2.45x | 30.6% | PASS (`pxDiff=0`) |
+| Bloom | FPS | CPU ms | GPU ms | Draws |
+| --- | ---: | ---: | ---: | ---: |
+| Off | 89.48 | 0.77 | 10.13 | 100 |
+| Gaussian | 76.81 | 0.80 | 13.33 | 110 |
+| Pyramid 4 | 80.53 | 0.84 | 12.84 | 107 |
+| Pyramid 5 | 80.06 | 0.84 | 12.76 | 109 |
+| Pyramid 6 | 80.44 | 0.98 | 12.73 | 111 |
 
-- **Key Observations:** Parallelizing `Scene::update` and `Renderer::prepareCulledIndices` reduces the parallel CPU workload from **4.935 ms** (1 thread) down to **2.018 ms** (8 threads, **2.45x** speedup), lifting overall frame rate from **88.9 FPS** (`11.245 ms`) to **107.8 FPS** (`9.280 ms`). Scaling efficiency tapers from **65.0%** at 2 threads to **44.1%** at 4 physical cores and **30.6%** at 8 hardware threads due to per-frame barrier synchronization, memory-bandwidth saturation across `RenderItem` arrays, and Hyper-Threading contention. For small scenes (`< 512` items, such as the 5-cube demo), `ThreadPool::parallelFor` runs inline with zero dispatch overhead.
+Six-level bloom reduced total reported GPU time by 0.60 ms (4.5%) versus Gaussian. Subtracting the no-bloom baseline gives an estimated 18.75% reduction in bloom-specific cost. Differences between pyramid depths are too small to rank confidently from one run.
 
-### Showcase & Final Validation (Milestone 8)
+### Ancient Temple — directional shadows (FXAA and five-level bloom)
 
-- **Showcase Scenes:**
-  - **Realistic PBR Studio (`--scene realistic`):** Normal-mapped and metallic-roughness tiled slate courtyard, stepped plinth, brushed gold hero sphere, animated chrome torus, HDR emissive orbs with quarter-resolution bloom, 5-sphere PBR material progression arc, and architectural colonnade casting PCF directional shadows.
-  - **Stylized Crystal Sanctuary (`--scene stylized --stylized`):** Floating multi-tier stone sanctuary, animated cyan crystal centerpiece, dual tilted orbital rings, floating peripheral shards, monoliths with glowing orbs, quantized cel-shading bands, stencil-masked inverted-hull outlines, and post-gamma posterization.
-- **Captures & Video:**
-  - **Demonstration Video (720p @ 30 FPS):** `showcase/demo.mp4` (orbiting the Realistic PBR Studio, switching live to Stylized Toon mode on the exact same scene, then orbiting the Stylized Crystal Sanctuary).
-  - **1080p Captures:** `showcase/screenshots/realistic_1080p.png`, `showcase/screenshots/style_comparison_stylized_1080p.png`, `showcase/screenshots/stylized_1080p.png`.
-  - **4K Captures:** `showcase/screenshots/realistic_4k.png`, `showcase/screenshots/stylized_4k.png`.
-- **Hardware & Graphics Settings:**
-  - **CPU:** Intel Xeon E3-1505M v5 @ 2.80 GHz (4 cores / 8 threads)
-  - **GPU / Driver:** Mesa Intel HD Graphics P530 (SKL GT2), OpenGL 3.3 Core (Mesa 26.2.2); headless 1080p/4K/video captures rendered offscreen under Xvfb (`llvmpipe` LLVM 22.1.8)
-  - **Settings:** 3-cascade 2048x2048 directional CSM + 512x512 point-light shadow cubemaps, `GL_RGBA16F` HDR buffer, quarter-resolution 10-pass Gaussian bloom (`Realistic`), stencil-masked clip-space outlines + 3-band cel shading + 10-level posterization (`Stylized`), back-to-front alpha-blended transparency
-- **Showcase Performance Measurements:**
-  - **Hardware GPU (`Mesa Intel HD Graphics P530`, `1153x1254`, 60 frames):**
-    - Realistic PBR Studio: **47.36 FPS** | CPU: **1.07 ms** | GPU: **20.86 ms** | Draws: `209` (`32/36` visible)
-    - Stylized Crystal Sanctuary: **83.74 FPS** | CPU: **0.93 ms** | GPU: **12.57 ms** | Draws: `174` (`25/27` visible)
-  - **Clean Build Verification:** Fresh `cmake -B build_clean -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build build_clean -j$(nproc)` compiled all targets cleanly under GCC 16.2.1 (`-Wall -Wextra -Wpedantic`) with zero warnings, and all 8 groups in `test_renderer` passed.
+| Shadow mode | FPS | CPU ms | GPU ms | Draws |
+| --- | ---: | ---: | ---: | ---: |
+| PCF | 119.71 | 0.62 | 9.19 | 89 |
+| PCSS 0.5° | 94.69 | 1.11 | 12.29 | 89 |
+| PCSS 2° | 95.04 | 0.68 | 10.90 | 89 |
+| PCSS 4° | 95.90 | 0.68 | 9.34 | 89 |
+| PCSS 8° | 85.62 | 0.59 | 13.81 | 89 |
 
-### Current Limitations
-- No known limitations within the Milestones 1–8 scope (CSM directional shadows, dynamic point-light cubemap shadows, back-to-front alpha-blended transparency, full PBR texture maps, IBL, and multithreaded scene/culling updates are all implemented). Future optional extensions beyond the roadmap include skeletal animation and screen-space reflections (SSR).
+At 2°, reported GPU overhead was 1.71 ms. Repeat the experiment before choosing settings based on timing alone.
+
+### CPU parallelism — historical Milestone 6 results
+
+Intel Xeon E3-1505M v5, 4 cores / 8 threads, Mesa P530, 1280 × 720, 50,000 dynamic objects (3,897 visible), 60 measured frames after 5 warmup frames.
+
+| Threads | Update ms | Cull ms | Parallel CPU ms | Wall frame ms | FPS | Speedup | Efficiency |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 3.720 | 1.215 | 4.935 | 11.245 | 88.9 | 1.00× | 100% |
+| 2 | 2.680 | 1.116 | 3.796 | 10.571 | 94.6 | 1.30× | 65.0% |
+| 4 | 1.796 | 0.998 | 2.794 | 10.603 | 94.3 | 1.77× | 44.1% |
+| 8 | 1.207 | 0.811 | 2.018 | 9.280 | 107.8 | 2.45× | 30.6% |
+
+All four historical configurations reported identical output (`pxDiff=0`).
+
+### Reproduce
+
+```sh
+./build/bench_multithreading 50000 60
+mkdir -p benchmarks/m9
+./build/renderer --scene realistic --fxaa \
+    --width 1153 --height 1254 --frames 300 --stats \
+    --screenshot benchmarks/m9/fxaa.png
+```
+
+Repeat with and without each effect, keeping the actual framebuffer, scene, camera and environment identical. For reliable comparisons, use repeated runs and report median timings. Animation can affect image comparisons.
+
+## Verification
+
+```sh
+cmake --build build -j$(nproc) && ./build/test_renderer
+```
+
+All 14 reported checks passed at the end of Milestone 9, including resource lifetime, missing assets, telemetry, SSAO, FXAA, both bloom paths, style/debug switching, culling, camera/capture, original showcases, new showcases, PCSS and shadow/transparency regression coverage. Missing-asset warnings in this suite are intentional. A successful smoke test does not establish visual accuracy or optimal performance.
+
+## Roadmap
+
+- [x] M1–3: Core rasterization, camera, textures and model import
+- [x] M4–5: PBR, Toon shading, shadows and HDR post-processing
+- [x] M6: CPU parallelism and scaling benchmark
+- [x] M7–8: Resource management, diagnostics, showcases and verification
+- [x] M9.1: SSAO
+- [x] M9.2: FXAA
+- [x] M9.3: Neon Corridor and Material Gallery
+- [x] M9.4: HDRI controls
+- [x] M9.5: Multiscale bloom and Crystal Cavern
+- [x] M9.6: Directional PCSS and Ancient Temple
+- [ ] M10: Transmission/refraction, absorption and dispersion, SSR, advanced PBR materials, SSAO optimization, quality presets, EXR and per-pass profiling
+- [ ] M11: Volumetric lighting, depth of field and atmospheric scattering
+- [ ] M12: Procedural worlds and specialized relativistic rendering experiments
+
+## Known limitations
+
+SSAO has measurable GPU overhead and may exhibit self-occlusion or edge artifacts. FXAA can soften fine details and does not address temporal aliasing. PCSS is directional-only, uses bounded sampling and may show noise or cascade discontinuities; its full visual validation is pending. Glass currently uses alpha blending rather than physically modeled transmission. Crystal Cavern's emissive crystals are opaque. OpenEXR, screen-space reflections and volumetric effects are not implemented. The engine is intentionally a forward OpenGL renderer rather than a full scene editor or physics engine.
+
+## Credits
+
+External libraries: GLFW, GLAD, GLM, Assimp and stb. Optional HDR environments: [Poly Haven](https://polyhaven.com/) (CC0). See the respective upstream projects for their licensing terms.
