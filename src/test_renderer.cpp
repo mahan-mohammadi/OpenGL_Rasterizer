@@ -415,6 +415,28 @@ int main()
                 std::cout << "[PASS] Crystal cavern showcase\n";
             }
 
+            {
+                Scene temple;
+                temple.loadAncientTemple();
+                temple.update(0.0f, &pool);
+                camera.lookAt(temple.suggestedCameraPosition(), temple.suggestedCameraTarget());
+                RenderConfig cfg = RenderConfig::realisticPreset();
+                cfg.enableFXAA = true;
+                renderer.render(temple, camera, cfg, width, height);
+                require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                        "Temple PCF renders cleanly");
+                cfg.enablePCSS = true;
+                cfg.shadowLightAngle = 3.0f;
+                renderer.render(temple, camera, cfg, width, height);
+                require(renderer.validatePipeline(cfg) && glGetError() == GL_NO_ERROR,
+                        "Temple PCSS renders cleanly");
+                cfg.applyStylePreset(ShadingMode::Toon);
+                require(cfg.enablePCSS && cfg.shadowLightAngle == 3.0f, "PCSS survives style change");
+                cfg.shadowLightAngle = 0.0f;
+                require(!cfg.validate(), "Invalid PCSS angle rejected");
+                std::cout << "[PASS] Ancient temple and optional directional PCSS\n";
+            }
+
             // 8. Transparency back-to-front sorting + point-light shadow cubemaps + CSM
             {
                 Scene transScene;

@@ -61,6 +61,8 @@ namespace
         float bloomStrength = -1.0f;
         bool ssao = false;
         bool fxaa = false;
+        bool pcss = false;
+        float shadowLightAngle = 2.0f;
         bool startStylized = false;
         bool wireframe = false;
         bool showStats = false;
@@ -156,6 +158,15 @@ namespace
                 else std::cerr << "Invalid --bloom-strength value\n";
             }
             else if (arg == "--no-skybox") { options.hideSkybox = true; }
+            else if (arg == "--pcss") { options.pcss = true; }
+            else if (arg == "--shadow-light-angle" && i + 1 < argc) {
+                char* end = nullptr;
+                const char* value = argv[++i];
+                const float v = std::strtof(value, &end);
+                if (end != value && *end == '\0' && std::isfinite(v) && v >= 0.1f && v <= 8.0f)
+                    options.shadowLightAngle = v;
+                else std::cerr << "Invalid --shadow-light-angle (0.1 to 8 degrees)\n";
+            }
             else if (arg == "--fxaa") { options.fxaa = true; }
             else if (arg == "--ssao") { options.ssao = true; }
             else if (arg == "--stylized")
@@ -478,6 +489,8 @@ int main(int argc, char* argv[])
             : RenderConfig::realisticPreset();
         renderConfig.enableSSAO = options.ssao;
         renderConfig.enableFXAA = options.fxaa;
+        renderConfig.enablePCSS = options.pcss;
+        renderConfig.shadowLightAngle = options.shadowLightAngle;
         renderConfig.enableWireframe = options.wireframe;
         renderConfig.debugView = options.debugView;
         if (options.exposureOverride > 0.0f) renderConfig.exposure = options.exposureOverride;
@@ -513,6 +526,10 @@ int main(int argc, char* argv[])
         else if (options.sceneName == "neon" || options.sceneName == "gallery")
         {
             scene.loadGallery(options.sceneName == "neon");
+        }
+        else if (options.sceneName == "temple")
+        {
+            scene.loadAncientTemple();
         }
         else if (options.sceneName == "cavern")
         {

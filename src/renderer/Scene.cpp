@@ -839,6 +839,75 @@ void Scene::loadCrystalCavern()
     markShadowsDirty();
 }
 
+void Scene::loadAncientTemple()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr = mesh.get();
+        m_ownedMeshes.push_back(std::move(mesh));
+        return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat,
+                   float radius, float angle = 0.0f, glm::vec3 axis = {0,1,0}, bool shadow = true) {
+        RenderItem item;
+        item.mesh = mesh;
+        item.basePosition = pos;
+        item.material = mat;
+        item.localBounds = {glm::vec3(0), radius};
+        item.initialAngleDeg = angle;
+        item.rotationAxis = axis;
+        item.castsShadow = shadow;
+        updateItemTransform(item, 0.0f);
+        m_items.push_back(item);
+    };
+    const MaterialParams limestone{{0.55f,0.43f,0.30f},0.0f,0.8f,1.0f};
+    const MaterialParams trim{{0.33f,0.25f,0.17f},0.0f,0.72f,1.0f};
+    const MaterialParams sand{{0.32f,0.23f,0.14f},0.0f,0.9f,1.0f};
+    const MaterialParams gold{{0.92f,0.57f,0.16f},0.88f,0.24f,1.0f};
+    const auto* ground = own(Geometry::createPlane(70,70));
+    const auto* shaft = own(Geometry::createCylinder(0.55f,4.6f,40));
+    const auto* base = own(Geometry::createCylinder(0.78f,0.32f,40));
+    const auto* capital = own(Geometry::createSmoothBox({0.79f,0.22f,0.79f}));
+    const auto* beam = own(Geometry::createSmoothBox({0.85f,0.32f,2.1f}));
+    const auto* lintel = own(Geometry::createSmoothBox({4.2f,0.38f,0.85f}));
+    const auto* tile = own(Geometry::createSmoothBox({0.96f,0.12f,0.96f}));
+    const auto* stair = own(Geometry::createSmoothBox({4.4f,0.15f,0.60f}));
+    const auto* plinth = own(Geometry::createCylinder(1.25f,0.65f,48));
+    const auto* orb = own(Geometry::createSphere(0.95f,32,48));
+    const auto* ring = own(Geometry::createTorus(1.30f,0.13f,48,20));
+    const auto* rubble = own(Geometry::createCrystal(0.42f,0.65f,5));
+    add(ground,{0,-0.17f,-5},sand,50,0,{0,1,0},false);
+    for (int i=0;i<5;++i) {
+        const float z=2.0f-3.8f*i;
+        for (float side : {-1.0f,1.0f}) {
+            float x=side*3.4f;
+            add(base,{x,0.30f,z},trim,0.9f);
+            add(shaft,{x,2.76f,z},limestone,2.4f);
+            add(capital,{x,5.28f,z},limestone,1.2f);
+            if (i<4) add(beam,{x,5.82f,z-1.9f},trim,2.4f);
+        }
+    }
+    add(lintel,{0,5.85f,-13.2f},limestone,4.4f);
+    for (int z=0;z<8;++z)
+        for (int x=0;x<3;++x)
+            add(tile,{(x-1)*2.0f,0.0f,2.0f-z*2.0f},limestone,1.4f,0,{0,1,0},false);
+    for (int i=0;i<3;++i)
+        add(stair,{0,0.15f+i*0.28f,-9.6f-i*0.85f},trim,4.5f);
+    add(plinth,{0,1.02f,-12.1f},limestone,1.4f);
+    add(orb,{0,2.5f,-12.1f},gold,1.0f);
+    add(ring,{0,2.5f,-12.1f},gold,1.5f,90,{1,0,0});
+    for (int i=0;i<10;++i)
+        add(rubble,{(i%2?1.0f:-1.0f)*(4.7f+0.2f*(i%3)),0.24f,3.0f-i*1.7f},trim,0.7f,17.0f*i,{1,0,1});
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.78f,-0.65f,-0.28f));
+    m_directionalLight.color = {1.0f,0.78f,0.51f};
+    m_directionalLight.intensity = 3.2f;
+    m_directionalLight.cascadeMaxDistance = 48.0f;
+    m_suggestedCameraPos = {0.5f,2.7f,10.5f};
+    m_suggestedCameraTarget = {0,2.2f,-8.0f};
+    m_suggestedFarPlane = 100.0f;
+    markShadowsDirty();
+}
+
 void Scene::loadModel(const std::string& path)
 {
     clear();

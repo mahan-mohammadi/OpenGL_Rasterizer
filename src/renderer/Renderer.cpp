@@ -752,6 +752,8 @@ void Renderer::configureLighting(
 
     m_sceneShader.setInt("uShadingMode", static_cast<int>(config.shadingMode));
     m_sceneShader.setInt("uToonBands", config.toonBands);
+    m_sceneShader.setInt("uEnablePCSS", config.enablePCSS ? 1 : 0);
+    m_sceneShader.setFloat("uShadowLightAngle", config.shadowLightAngle);
     m_sceneShader.setFloat("uBloomThreshold", config.bloomThreshold);
     m_sceneShader.setFloat("uIBLIntensity", config.iblIntensity);
 

@@ -28,6 +28,8 @@ struct RenderConfig
     float iblIntensity = 1.0f;
     bool enableSSAO = false;
     bool enableFXAA = false;
+    bool enablePCSS = false;
+    float shadowLightAngle = 2.0f; // angular radius in degrees
     float ssaoRadius = 0.6f;
     float ssaoStrength = 1.0f;
     bool enableSkybox = true;
@@ -81,6 +83,8 @@ struct RenderConfig
     {
         const bool ssao = enableSSAO;
         const bool fxaa = enableFXAA;
+        const bool pcss = enablePCSS;
+        const float lightAngle = shadowLightAngle;
         const bool pyramid = bloomPyramid;
         const int levels = bloomLevels;
         const float radius = ssaoRadius, strength = ssaoStrength;
@@ -90,6 +94,8 @@ struct RenderConfig
         enableWireframe = wireframe;
         enableSSAO = ssao;
         enableFXAA = fxaa;
+        enablePCSS = pcss;
+        shadowLightAngle = lightAngle;
         bloomPyramid = pyramid;
         bloomLevels = levels;
         ssaoRadius = radius;
@@ -99,7 +105,7 @@ struct RenderConfig
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if (!(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -111,6 +117,7 @@ struct RenderConfig
 
     void sanitize()
     {
+        shadowLightAngle = (shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ? shadowLightAngle : 2.0f;
         bloomLevels = std::clamp(bloomLevels, 1, 6);
         ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
         ssaoStrength = std::clamp(ssaoStrength, 0.0f, 3.0f);
