@@ -36,6 +36,9 @@ uniform vec3 uAlbedo;
 uniform float uMetallic;
 uniform float uRoughness;
 uniform float uAO;
+uniform sampler2D uScreenAO;
+uniform int uUseScreenAO;
+uniform float uViewportWidth, uViewportHeight;
 uniform vec3 uEmissive;
 uniform float uOpacity;
 uniform vec3 uRimColor;
@@ -253,12 +256,12 @@ vec3 evalToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughnes
     return (albedo * quantized + vec3(specBand) + uRimColor * rimBand) * radiance;
 }
 
-vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float ao, vec3 F0)
+vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float ao, float screenAO, vec3 F0)
 {
     vec3 irradiance = texture(uIrradianceMap, N).rgb;
 
     if (uShadingMode != 0)
-        return irradiance * albedo * ao * uIBLIntensity;
+        return irradiance * albedo * ao * screenAO * uIBLIntensity;
 
     float NdotV = max(dot(N, V), 0.0);
     vec3 F = fresnelSchlickRoughness(NdotV, F0, roughness);
@@ -272,7 +275,7 @@ vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float
     vec2 brdf = texture(uBrdfLUT, vec2(NdotV, roughness)).rg;
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
 
-    return (kD * diffuse + specular) * ao * uIBLIntensity;
+    return (kD * diffuse * screenAO + specular) * ao * uIBLIntensity;
 }
 
 void main()
@@ -345,7 +348,8 @@ void main()
             Lo += evalToon(N, V, L, radiance, albedo, clampedRoughness);
     }
 
-    vec3 ambient = evalIBL(N, V, albedo, metallic, clampedRoughness, ao, F0);
+    float screenAO = uUseScreenAO != 0 ? texture(uScreenAO, gl_FragCoord.xy / vec2(uViewportWidth,uViewportHeight)).r : 1.0;
+    vec3 ambient = evalIBL(N, V, albedo, metallic, clampedRoughness, ao, screenAO, F0);
     vec3 color = ambient + Lo + emissive;
 
     FragColor = vec4(color, alpha);

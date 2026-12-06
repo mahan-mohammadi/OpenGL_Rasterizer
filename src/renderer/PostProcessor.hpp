@@ -22,7 +22,8 @@ public:
         const RenderConfig& config,
         const Shader& blurShader,
         const Shader& postShader,
-        GLuint shadowDepthTexture = 0
+        GLuint shadowDepthTexture = 0,
+        GLuint aoTexture = 0
     ) const;
 
     int width() const { return m_width; }

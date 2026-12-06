@@ -249,7 +249,7 @@ void PostProcessor::endScenePassAndRender(
     const RenderConfig& config,
     const Shader& blurShader,
     const Shader& postShader,
-    GLuint shadowDepthTexture
+    GLuint shadowDepthTexture, GLuint aoTexture
 ) const
 {
     glDisable(GL_DEPTH_TEST);
@@ -289,6 +289,10 @@ void PostProcessor::endScenePassAndRender(
     postShader.setInt("uBloomTexture", 1);
     postShader.setInt("uBrightTexture", 2);
     postShader.setInt("uShadowMap", 3);
+    postShader.setInt("uAOTexture", 4);
+    postShader.setInt("uHasAOTexture", aoTexture ? 1 : 0);
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, aoTexture);
     postShader.setFloat("uExposure", config.exposure);
     postShader.setInt("uEnableBloom", config.enableBloom ? 1 : 0);
     postShader.setFloat("uBloomStrength", config.bloomStrength);
@@ -307,6 +311,8 @@ void PostProcessor::endScenePassAndRender(
 
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
+    glActiveTexture(GL_TEXTURE4);
+    glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE3);
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     for (int unit = 2; unit >= 0; --unit)

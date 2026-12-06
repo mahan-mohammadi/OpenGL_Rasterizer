@@ -239,6 +239,18 @@ int main()
                       << ", CPU=" << stats.cpuFrameMs << "ms, GPU=" << stats.gpuFrameMs
                       << "ms, draws=" << stats.drawCalls << ")\n";
 
+            // Exercise the new SSAO paths, including odd-sized targets.
+            RenderConfig aoCfg = config;
+            aoCfg.enableSSAO = true;
+            renderer.render(scene, camera, aoCfg, width, height);
+            aoCfg.debugView = DebugViewMode::AmbientOcclusion;
+            renderer.render(scene, camera, aoCfg, width - 1, height - 1);
+            renderer.render(scene, camera, aoCfg, width, height);
+            glFinish();
+            require(renderer.validatePipeline(aoCfg, &report), "SSAO pipeline validates after resize");
+            require(glGetError() == GL_NO_ERROR, "SSAO rendering has no GL errors");
+            std::cout << "[PASS] SSAO render, inspection and resize\n";
+
             // Realistic vs Stylized switching
             config.applyStylePreset(ShadingMode::PBR);
             renderer.render(scene, camera, config, width, height);

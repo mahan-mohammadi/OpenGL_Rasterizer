@@ -37,6 +37,7 @@ add_library(renderer_core STATIC
     src/renderer/PostProcessor.cpp
     src/renderer/IBL.cpp
     src/renderer/Scene.cpp
+    src/renderer/SSAO.cpp
     src/renderer/Renderer.cpp
     src/renderer/ThreadPool.cpp
 )

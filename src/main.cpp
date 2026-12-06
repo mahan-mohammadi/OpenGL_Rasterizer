@@ -52,6 +52,7 @@ namespace
         int maxFrames = 0;
         int threads = 0;
         std::size_t stressObjects = 0;
+        bool ssao = false;
         bool startStylized = false;
         bool wireframe = false;
         bool showStats = false;
@@ -60,6 +61,7 @@ namespace
 
     DebugViewMode parseInspectTarget(const std::string& name)
     {
+        if (name == "ao") return DebugViewMode::AmbientOcclusion;
         if (name == "normals")
             return DebugViewMode::Normals;
         if (name == "shadow")
@@ -114,6 +116,7 @@ namespace
             {
                 options.stressObjects = static_cast<std::size_t>(std::max(1, std::atoi(argv[++i])));
             }
+            else if (arg == "--ssao") { options.ssao = true; }
             else if (arg == "--stylized")
             {
                 options.startStylized = true;
@@ -147,6 +150,7 @@ namespace
     {
         switch (mode)
         {
+            case DebugViewMode::AmbientOcclusion: return "AmbientOcclusion";
             case DebugViewMode::None: return "Final";
             case DebugViewMode::Normals: return "Normals";
             case DebugViewMode::ShadowMap: return "ShadowMap";
@@ -431,6 +435,7 @@ int main(int argc, char* argv[])
         RenderConfig renderConfig = options.startStylized
             ? RenderConfig::stylizedPreset()
             : RenderConfig::realisticPreset();
+        renderConfig.enableSSAO = options.ssao;
         renderConfig.enableWireframe = options.wireframe;
         renderConfig.debugView = options.debugView;
 

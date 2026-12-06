@@ -17,7 +17,8 @@ enum class DebugViewMode : int
     Normals = 1,
     ShadowMap = 2,
     HDRColor = 3,
-    BloomBright = 4
+    BloomBright = 4,
+    AmbientOcclusion = 5
 };
 
 struct RenderConfig
@@ -25,6 +26,9 @@ struct RenderConfig
     ShadingMode shadingMode = ShadingMode::PBR;
     float exposure = 1.0f;
     float iblIntensity = 1.0f;
+    bool enableSSAO = false;
+    float ssaoRadius = 0.6f;
+    float ssaoStrength = 1.0f;
     bool enableSkybox = true;
     bool enableBloom = true;
     float bloomThreshold = 1.0f;
@@ -72,16 +76,21 @@ struct RenderConfig
 
     void applyStylePreset(ShadingMode mode)
     {
+        const bool ssao = enableSSAO;
+        const float radius = ssaoRadius, strength = ssaoStrength;
         const bool wireframe = enableWireframe;
         const DebugViewMode debug = debugView;
         *this = (mode == ShadingMode::Toon) ? stylizedPreset() : realisticPreset();
         enableWireframe = wireframe;
+        enableSSAO = ssao;
+        ssaoRadius = radius;
+        ssaoStrength = strength;
         debugView = debug;
     }
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if (ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -93,6 +102,8 @@ struct RenderConfig
 
     void sanitize()
     {
+        ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
+        ssaoStrength = std::clamp(ssaoStrength, 0.0f, 3.0f);
         exposure = std::clamp(exposure, 0.05f, 10.0f);
         iblIntensity = std::max(0.0f, iblIntensity);
         bloomThreshold = std::max(0.0f, bloomThreshold);
