@@ -43,6 +43,7 @@ Renderer::Renderer(
       m_outlineShader(assetDirectory + "/shaders/outline.vert", assetDirectory + "/shaders/outline.frag"),
       m_blurShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/blur.frag"),
       m_postShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/postprocess.frag"),
+      m_fxaaShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/fxaa.frag"),
       m_shadowMap(2048),
       m_pointShadowMaps{PointShadowMap(512), PointShadowMap(512), PointShadowMap(512), PointShadowMap(512)},
       m_postProcessor(width, height),
@@ -99,7 +100,7 @@ bool Renderer::validatePipeline(const RenderConfig& config, std::string* outRepo
     std::string reason;
 
     if (!m_sceneShader.isValid() || !m_depthShader.isValid() || !m_pointDepthShader.isValid() ||
-        !m_ssao.valid() || !m_outlineShader.isValid() || !m_blurShader.isValid() || !m_postShader.isValid())
+        !m_ssao.valid() || !m_outlineShader.isValid() || !m_blurShader.isValid() || !m_postShader.isValid() || !m_fxaaShader.isValid())
     {
         if (outReport)
             *outReport = "One or more renderer shader programs are invalid";
@@ -378,10 +379,13 @@ void Renderer::render(
         safeConfig,
         m_blurShader,
         m_postShader,
+        m_fxaaShader,
         m_shadowMap.depthTexture(),
         m_ssaoActive ? m_ssao.texture() : 0
     );
     ++m_stats.drawCalls; // fullscreen post-process pass
+    if (safeConfig.enableFXAA && safeConfig.debugView == DebugViewMode::None)
+        ++m_stats.drawCalls;
     m_stats.postPassMs = std::chrono::duration<double, std::milli>(Clock::now() - postStart).count();
 
     if (hasGpuQuery)

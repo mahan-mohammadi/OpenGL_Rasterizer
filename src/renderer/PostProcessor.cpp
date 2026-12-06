@@ -41,6 +41,8 @@ PostProcessor::PostProcessor(PostProcessor&& other) noexcept
       m_bloomHeight(std::exchange(other.m_bloomHeight, 0)),
       m_hdrFbo(std::exchange(other.m_hdrFbo, 0)),
       m_rboDepth(std::exchange(other.m_rboDepth, 0)),
+      m_displayFbo(std::exchange(other.m_displayFbo, 0)),
+      m_displayTexture(std::exchange(other.m_displayTexture, 0)),
       m_fullscreenVao(std::exchange(other.m_fullscreenVao, 0))
 {
     for (int i = 0; i < 2; ++i)
@@ -65,6 +67,8 @@ PostProcessor& PostProcessor::operator=(PostProcessor&& other) noexcept
         m_bloomHeight = std::exchange(other.m_bloomHeight, 0);
         m_hdrFbo = std::exchange(other.m_hdrFbo, 0);
         m_rboDepth = std::exchange(other.m_rboDepth, 0);
+        m_displayFbo = std::exchange(other.m_displayFbo, 0);
+        m_displayTexture = std::exchange(other.m_displayTexture, 0);
         m_fullscreenVao = std::exchange(other.m_fullscreenVao, 0);
 
         for (int i = 0; i < 2; ++i)
@@ -94,7 +98,7 @@ bool PostProcessor::validate(std::string* outReason) const
 {
     if (m_width <= 0 || m_height <= 0 || m_hdrFbo == 0 || m_rboDepth == 0 ||
         m_colorBuffers[0] == 0 || m_colorBuffers[1] == 0 ||
-        m_pingpongFbo[0] == 0 || m_pingpongFbo[1] == 0 || m_fullscreenVao == 0)
+        m_displayFbo == 0 || m_displayTexture == 0 || m_pingpongFbo[0] == 0 || m_pingpongFbo[1] == 0 || m_fullscreenVao == 0)
     {
         if (outReason)
             *outReason = "PostProcessor has invalid GL handles or dimensions";
@@ -124,8 +128,11 @@ bool PostProcessor::validate(std::string* outReason) const
         }
     }
 
+    glBindFramebuffer(GL_FRAMEBUFFER, m_displayFbo);
+    const bool displayOK = glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    return true;
+    if (!displayOK && outReason) *outReason = "FXAA display framebuffer incomplete";
+    return displayOK;
 }
 
 void PostProcessor::createResources()
@@ -206,6 +213,22 @@ void PostProcessor::createResources()
         }
     }
 
+    glGenFramebuffers(1, &m_displayFbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, m_displayFbo);
+    glGenTextures(1, &m_displayTexture);
+    glBindTexture(GL_TEXTURE_2D, m_displayTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, m_width, m_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_displayTexture, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        destroyResources();
+        throw std::runtime_error("FXAA framebuffer incomplete");
+    }
+
     glBindTexture(GL_TEXTURE_2D, 0);
     glBindRenderbuffer(GL_RENDERBUFFER, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -213,6 +236,9 @@ void PostProcessor::createResources()
 
 void PostProcessor::destroyResources()
 {
+    if (m_displayFbo) glDeleteFramebuffers(1, &m_displayFbo);
+    if (m_displayTexture) glDeleteTextures(1, &m_displayTexture);
+    m_displayFbo = m_displayTexture = 0;
     if (m_hdrFbo != 0)
         glDeleteFramebuffers(1, &m_hdrFbo);
     if (m_colorBuffers[0] != 0)
@@ -249,6 +275,7 @@ void PostProcessor::endScenePassAndRender(
     const RenderConfig& config,
     const Shader& blurShader,
     const Shader& postShader,
+    const Shader& fxaaShader,
     GLuint shadowDepthTexture, GLuint aoTexture
 ) const
 {
@@ -280,7 +307,8 @@ void PostProcessor::endScenePassAndRender(
         }
     }
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    const bool useFXAA = config.enableFXAA && config.debugView == DebugViewMode::None;
+    glBindFramebuffer(GL_FRAMEBUFFER, useFXAA ? m_displayFbo : 0);
     glViewport(0, 0, m_width, m_height);
     glClear(GL_COLOR_BUFFER_BIT);
 
@@ -318,6 +346,15 @@ void PostProcessor::endScenePassAndRender(
     for (int unit = 2; unit >= 0; --unit)
     {
         glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    if (useFXAA) {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        fxaaShader.use();
+        fxaaShader.setInt("uDisplay", 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, m_displayTexture);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindTexture(GL_TEXTURE_2D, 0);
     }
     glBindVertexArray(0);

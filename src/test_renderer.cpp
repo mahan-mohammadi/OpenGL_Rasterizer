@@ -251,6 +251,21 @@ int main()
             require(glGetError() == GL_NO_ERROR, "SSAO rendering has no GL errors");
             std::cout << "[PASS] SSAO render, inspection and resize\n";
 
+            RenderConfig aaCfg = config;
+            aaCfg.enableFXAA = true;
+            aaCfg.applyStylePreset(ShadingMode::PBR);
+            require(aaCfg.enableFXAA, "FXAA survives style changes");
+            renderer.render(scene, camera, aaCfg, width - 1, height - 1);
+            renderer.render(scene, camera, aaCfg, width, height);
+            aaCfg.applyStylePreset(ShadingMode::Toon);
+            renderer.render(scene, camera, aaCfg, width, height);
+            aaCfg.debugView = DebugViewMode::AmbientOcclusion;
+            renderer.render(scene, camera, aaCfg, width, height);
+            glFinish();
+            require(renderer.validatePipeline(aaCfg, &report), "FXAA pipeline validates after resize");
+            require(glGetError() == GL_NO_ERROR, "FXAA rendering has no GL errors");
+            std::cout << "[PASS] FXAA render, style switching and resize\n";
+
             // Realistic vs Stylized switching
             config.applyStylePreset(ShadingMode::PBR);
             renderer.render(scene, camera, config, width, height);

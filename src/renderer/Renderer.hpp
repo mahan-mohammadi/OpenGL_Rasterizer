@@ -128,6 +128,7 @@ private:
     Shader m_outlineShader;
     Shader m_blurShader;
     Shader m_postShader;
+    Shader m_fxaaShader;
 
     ShadowMap m_shadowMap;
     std::array<PointShadowMap, kMaxPointLights> m_pointShadowMaps;

@@ -53,6 +53,7 @@ namespace
         int threads = 0;
         std::size_t stressObjects = 0;
         bool ssao = false;
+        bool fxaa = false;
         bool startStylized = false;
         bool wireframe = false;
         bool showStats = false;
@@ -116,6 +117,7 @@ namespace
             {
                 options.stressObjects = static_cast<std::size_t>(std::max(1, std::atoi(argv[++i])));
             }
+            else if (arg == "--fxaa") { options.fxaa = true; }
             else if (arg == "--ssao") { options.ssao = true; }
             else if (arg == "--stylized")
             {
@@ -436,6 +438,7 @@ int main(int argc, char* argv[])
             ? RenderConfig::stylizedPreset()
             : RenderConfig::realisticPreset();
         renderConfig.enableSSAO = options.ssao;
+        renderConfig.enableFXAA = options.fxaa;
         renderConfig.enableWireframe = options.wireframe;
         renderConfig.debugView = options.debugView;
 

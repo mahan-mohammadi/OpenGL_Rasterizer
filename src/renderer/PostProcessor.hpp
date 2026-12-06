@@ -22,6 +22,7 @@ public:
         const RenderConfig& config,
         const Shader& blurShader,
         const Shader& postShader,
+        const Shader& fxaaShader,
         GLuint shadowDepthTexture = 0,
         GLuint aoTexture = 0
     ) const;
@@ -46,5 +47,7 @@ private:
     GLuint m_pingpongFbo[2] = {0, 0};
     GLuint m_pingpongBuffers[2] = {0, 0};
 
+    GLuint m_displayFbo = 0;
+    GLuint m_displayTexture = 0;
     GLuint m_fullscreenVao = 0;
 };

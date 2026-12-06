@@ -27,6 +27,7 @@ struct RenderConfig
     float exposure = 1.0f;
     float iblIntensity = 1.0f;
     bool enableSSAO = false;
+    bool enableFXAA = false;
     float ssaoRadius = 0.6f;
     float ssaoStrength = 1.0f;
     bool enableSkybox = true;
@@ -77,12 +78,14 @@ struct RenderConfig
     void applyStylePreset(ShadingMode mode)
     {
         const bool ssao = enableSSAO;
+        const bool fxaa = enableFXAA;
         const float radius = ssaoRadius, strength = ssaoStrength;
         const bool wireframe = enableWireframe;
         const DebugViewMode debug = debugView;
         *this = (mode == ShadingMode::Toon) ? stylizedPreset() : realisticPreset();
         enableWireframe = wireframe;
         enableSSAO = ssao;
+        enableFXAA = fxaa;
         ssaoRadius = radius;
         ssaoStrength = strength;
         debugView = debug;
