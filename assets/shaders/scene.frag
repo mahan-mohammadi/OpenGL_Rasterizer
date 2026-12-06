@@ -36,6 +36,9 @@ uniform vec3 uAlbedo;
 uniform float uMetallic;
 uniform float uRoughness;
 uniform float uAO;
+uniform sampler2D uScreenAO;
+uniform int uUseScreenAO;
+uniform float uViewportWidth, uViewportHeight;
 uniform vec3 uEmissive;
 uniform float uOpacity;
 uniform vec3 uRimColor;
@@ -56,6 +59,8 @@ const int NUM_CASCADES = 3;
 uniform sampler2DArray shadowMap;
 uniform mat4 uCascadeLightSpaces[NUM_CASCADES];
 uniform float uCascadeSplits[NUM_CASCADES];
+uniform int uEnablePCSS;
+uniform float uShadowLightAngle;
 
 uniform samplerCube uPointShadowMap0;
 uniform samplerCube uPointShadowMap1;
@@ -98,6 +103,44 @@ vec3 computeShadingNormal(vec3 geomN)
     return normalize(mat3(T, B, geomN) * tangentNormal);
 }
 
+// Fixed disk pattern avoids frame-to-frame noise. Directional lights use
+// angular radius * blocker/receiver separation, not perspective depth ratios.
+const vec2 shadowDisk[16] = vec2[16](
+    vec2(0.0,0.0), vec2(-0.326,-0.406), vec2(-0.840,-0.074),
+    vec2(-0.696,0.457), vec2(-0.203,0.621), vec2(0.962,-0.195),
+    vec2(0.473,-0.480), vec2(0.519,0.767), vec2(0.185,-0.893),
+    vec2(0.507,0.064), vec2(0.896,0.412), vec2(-0.322,-0.933),
+    vec2(-0.792,-0.586), vec2(-0.102,0.957), vec2(0.235,0.329),
+    vec2(-0.455,0.125));
+
+float directionalPCSS(int layer, vec3 p, float bias, vec2 texel)
+{
+    mat4 m = uCascadeLightSpaces[layer];
+    // Norms of the orthographic projection rows convert normalized depth
+    // to world units and world-space widths to UV units, respectively.
+    float depthScale = 0.5 * length(vec3(m[0][2],m[1][2],m[2][2]));
+    vec2 uvScale = 0.5 * vec2(length(vec3(m[0][0],m[1][0],m[2][0])),
+                              length(vec3(m[0][1],m[1][1],m[2][1])));
+    float angular = tan(radians(uShadowLightAngle));
+    // Bounded search and filter footprints limit GPU cost and cascade leakage.
+    vec2 searchRadius = clamp(8.0 * angular * uvScale, 2.0 * texel, 24.0 * texel);
+    float blockerSum = 0.0;
+    int blockers = 0;
+    for (int i = 0; i < 16; ++i) {
+        float d = texture(shadowMap, vec3(p.xy + shadowDisk[i]*searchRadius, float(layer))).r;
+        if (d < p.z - bias) { blockerSum += d; ++blockers; }
+    }
+    if (blockers == 0) return 0.0;
+    float gap = max(0.0, p.z - blockerSum / float(blockers)) / max(depthScale, 1e-6);
+    vec2 radius = clamp(gap * angular * uvScale, texel, 24.0 * texel);
+    float shadow = 0.0;
+    for (int i = 0; i < 16; ++i) {
+        float d = texture(shadowMap, vec3(p.xy + shadowDisk[i]*radius, float(layer))).r;
+        shadow += (p.z - bias > d) ? 1.0 : 0.0;
+    }
+    return shadow / 16.0;
+}
+
 float sampleCascadePCF(int cascadeIdx, vec3 worldPos, vec3 N, vec3 L)
 {
     vec4 lightSpacePos = uCascadeLightSpaces[cascadeIdx] * vec4(worldPos, 1.0);
@@ -110,6 +153,9 @@ float sampleCascadePCF(int cascadeIdx, vec3 worldPos, vec3 N, vec3 L)
     float bias = max(0.006 * (1.0 - dot(N, L)), 0.0012) * cascadeBiasScale;
     float shadow = 0.0;
     vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0).xy);
+
+    if (uEnablePCSS != 0)
+        return directionalPCSS(cascadeIdx, projCoords, bias, texelSize);
 
     for (int x = -1; x <= 1; ++x)
     {
@@ -253,12 +299,12 @@ vec3 evalToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughnes
     return (albedo * quantized + vec3(specBand) + uRimColor * rimBand) * radiance;
 }
 
-vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float ao, vec3 F0)
+vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float ao, float screenAO, vec3 F0)
 {
     vec3 irradiance = texture(uIrradianceMap, N).rgb;
 
     if (uShadingMode != 0)
-        return irradiance * albedo * ao * uIBLIntensity;
+        return irradiance * albedo * ao * screenAO * uIBLIntensity;
 
     float NdotV = max(dot(N, V), 0.0);
     vec3 F = fresnelSchlickRoughness(NdotV, F0, roughness);
@@ -272,7 +318,7 @@ vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float
     vec2 brdf = texture(uBrdfLUT, vec2(NdotV, roughness)).rg;
     vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
 
-    return (kD * diffuse + specular) * ao * uIBLIntensity;
+    return (kD * diffuse * screenAO + specular) * ao * uIBLIntensity;
 }
 
 void main()
@@ -345,7 +391,8 @@ void main()
             Lo += evalToon(N, V, L, radiance, albedo, clampedRoughness);
     }
 
-    vec3 ambient = evalIBL(N, V, albedo, metallic, clampedRoughness, ao, F0);
+    float screenAO = uUseScreenAO != 0 ? texture(uScreenAO, gl_FragCoord.xy / vec2(uViewportWidth,uViewportHeight)).r : 1.0;
+    vec3 ambient = evalIBL(N, V, albedo, metallic, clampedRoughness, ao, screenAO, F0);
     vec3 color = ambient + Lo + emissive;
 
     FragColor = vec4(color, alpha);

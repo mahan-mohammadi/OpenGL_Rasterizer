@@ -17,7 +17,8 @@ enum class DebugViewMode : int
     Normals = 1,
     ShadowMap = 2,
     HDRColor = 3,
-    BloomBright = 4
+    BloomBright = 4,
+    AmbientOcclusion = 5
 };
 
 struct RenderConfig
@@ -25,8 +26,16 @@ struct RenderConfig
     ShadingMode shadingMode = ShadingMode::PBR;
     float exposure = 1.0f;
     float iblIntensity = 1.0f;
+    bool enableSSAO = false;
+    bool enableFXAA = false;
+    bool enablePCSS = false;
+    float shadowLightAngle = 2.0f; // angular radius in degrees
+    float ssaoRadius = 0.6f;
+    float ssaoStrength = 1.0f;
     bool enableSkybox = true;
     bool enableBloom = true;
+    bool bloomPyramid = false;
+    int bloomLevels = 5;
     float bloomThreshold = 1.0f;
     float bloomStrength = 0.12f;
     bool enableOutlines = false;
@@ -72,16 +81,31 @@ struct RenderConfig
 
     void applyStylePreset(ShadingMode mode)
     {
+        const bool ssao = enableSSAO;
+        const bool fxaa = enableFXAA;
+        const bool pcss = enablePCSS;
+        const float lightAngle = shadowLightAngle;
+        const bool pyramid = bloomPyramid;
+        const int levels = bloomLevels;
+        const float radius = ssaoRadius, strength = ssaoStrength;
         const bool wireframe = enableWireframe;
         const DebugViewMode debug = debugView;
         *this = (mode == ShadingMode::Toon) ? stylizedPreset() : realisticPreset();
         enableWireframe = wireframe;
+        enableSSAO = ssao;
+        enableFXAA = fxaa;
+        enablePCSS = pcss;
+        shadowLightAngle = lightAngle;
+        bloomPyramid = pyramid;
+        bloomLevels = levels;
+        ssaoRadius = radius;
+        ssaoStrength = strength;
         debugView = debug;
     }
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if (!(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -93,6 +117,10 @@ struct RenderConfig
 
     void sanitize()
     {
+        shadowLightAngle = (shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ? shadowLightAngle : 2.0f;
+        bloomLevels = std::clamp(bloomLevels, 1, 6);
+        ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
+        ssaoStrength = std::clamp(ssaoStrength, 0.0f, 3.0f);
         exposure = std::clamp(exposure, 0.05f, 10.0f);
         iblIntensity = std::max(0.0f, iblIntensity);
         bloomThreshold = std::max(0.0f, bloomThreshold);

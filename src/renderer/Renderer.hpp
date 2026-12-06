@@ -9,6 +9,7 @@
 #include "RenderConfig.hpp"
 #include "Scene.hpp"
 #include "Shader.hpp"
+#include "SSAO.hpp"
 #include "ShadowMap.hpp"
 #include "ThreadPool.hpp"
 
@@ -127,11 +128,14 @@ private:
     Shader m_outlineShader;
     Shader m_blurShader;
     Shader m_postShader;
+    Shader m_fxaaShader;
 
     ShadowMap m_shadowMap;
     std::array<PointShadowMap, kMaxPointLights> m_pointShadowMaps;
     PostProcessor m_postProcessor;
     IBL m_ibl;
+    SSAO m_ssao;
+    bool m_ssaoActive = false;
 
     ScopedQuery m_gpuQueries[3];
     std::size_t m_queryWriteIndex = 0;

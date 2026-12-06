@@ -239,6 +239,51 @@ int main()
                       << ", CPU=" << stats.cpuFrameMs << "ms, GPU=" << stats.gpuFrameMs
                       << "ms, draws=" << stats.drawCalls << ")\n";
 
+            // Exercise the new SSAO paths, including odd-sized targets.
+            RenderConfig aoCfg = config;
+            aoCfg.enableSSAO = true;
+            renderer.render(scene, camera, aoCfg, width, height);
+            aoCfg.debugView = DebugViewMode::AmbientOcclusion;
+            renderer.render(scene, camera, aoCfg, width - 1, height - 1);
+            renderer.render(scene, camera, aoCfg, width, height);
+            glFinish();
+            require(renderer.validatePipeline(aoCfg, &report), "SSAO pipeline validates after resize");
+            require(glGetError() == GL_NO_ERROR, "SSAO rendering has no GL errors");
+            std::cout << "[PASS] SSAO render, inspection and resize\n";
+
+            RenderConfig aaCfg = config;
+            aaCfg.enableFXAA = true;
+            aaCfg.applyStylePreset(ShadingMode::PBR);
+            require(aaCfg.enableFXAA, "FXAA survives style changes");
+            renderer.render(scene, camera, aaCfg, width - 1, height - 1);
+            renderer.render(scene, camera, aaCfg, width, height);
+            aaCfg.applyStylePreset(ShadingMode::Toon);
+            renderer.render(scene, camera, aaCfg, width, height);
+            aaCfg.debugView = DebugViewMode::AmbientOcclusion;
+            renderer.render(scene, camera, aaCfg, width, height);
+            glFinish();
+            require(renderer.validatePipeline(aaCfg, &report), "FXAA pipeline validates after resize");
+            require(glGetError() == GL_NO_ERROR, "FXAA rendering has no GL errors");
+            std::cout << "[PASS] FXAA render, style switching and resize\n";
+
+            RenderConfig bloomCfg = RenderConfig::realisticPreset();
+            bloomCfg.bloomPyramid = true;
+            bloomCfg.enableFXAA = true;
+            for (int levels : {1, 5, 6}) {
+                bloomCfg.bloomLevels = levels;
+                renderer.render(scene, camera, bloomCfg, width-1, height-1);
+                renderer.render(scene, camera, bloomCfg, width, height);
+                require(renderer.validatePipeline(bloomCfg, &report), "Bloom pyramid validates after resize");
+            }
+            bloomCfg.enableBloom = false;
+            renderer.render(scene, camera, bloomCfg, width, height);
+            bloomCfg.enableBloom = true;
+            bloomCfg.bloomPyramid = false;
+            renderer.render(scene, camera, bloomCfg, width, height);
+            glFinish();
+            require(glGetError() == GL_NO_ERROR, "Bloom modes render without GL errors");
+            std::cout << "[PASS] Multiscale bloom, Gaussian fallback and resize\n";
+
             // Realistic vs Stylized switching
             config.applyStylePreset(ShadingMode::PBR);
             renderer.render(scene, camera, config, width, height);
@@ -342,6 +387,55 @@ int main()
             require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
                     "Stylized showcase renders cleanly");
             std::cout << "[PASS] 7. Realistic & Stylized showcase scenes verified\n";
+
+            for (bool neon : {false, true})
+            {
+                Scene gallery;
+                gallery.loadGallery(neon);
+                gallery.update(0.0f, &pool);
+                camera.lookAt(gallery.suggestedCameraPosition(), gallery.suggestedCameraTarget());
+                config.applyStylePreset(ShadingMode::PBR);
+                renderer.render(gallery, camera, config, width, height);
+                require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                        "New gallery showcase renders cleanly");
+            }
+            std::cout << "[PASS] Neon corridor and material gallery\n";
+
+            {
+                Scene cavern;
+                cavern.loadCrystalCavern();
+                cavern.update(0.0f, &pool);
+                camera.lookAt(cavern.suggestedCameraPosition(), cavern.suggestedCameraTarget());
+                RenderConfig caveCfg = RenderConfig::realisticPreset();
+                caveCfg.bloomPyramid = true;
+                caveCfg.enableSkybox = false;
+                renderer.render(cavern, camera, caveCfg, width, height);
+                require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                        "Crystal cavern renders cleanly");
+                std::cout << "[PASS] Crystal cavern showcase\n";
+            }
+
+            {
+                Scene temple;
+                temple.loadAncientTemple();
+                temple.update(0.0f, &pool);
+                camera.lookAt(temple.suggestedCameraPosition(), temple.suggestedCameraTarget());
+                RenderConfig cfg = RenderConfig::realisticPreset();
+                cfg.enableFXAA = true;
+                renderer.render(temple, camera, cfg, width, height);
+                require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
+                        "Temple PCF renders cleanly");
+                cfg.enablePCSS = true;
+                cfg.shadowLightAngle = 3.0f;
+                renderer.render(temple, camera, cfg, width, height);
+                require(renderer.validatePipeline(cfg) && glGetError() == GL_NO_ERROR,
+                        "Temple PCSS renders cleanly");
+                cfg.applyStylePreset(ShadingMode::Toon);
+                require(cfg.enablePCSS && cfg.shadowLightAngle == 3.0f, "PCSS survives style change");
+                cfg.shadowLightAngle = 0.0f;
+                require(!cfg.validate(), "Invalid PCSS angle rejected");
+                std::cout << "[PASS] Ancient temple and optional directional PCSS\n";
+            }
 
             // 8. Transparency back-to-front sorting + point-light shadow cubemaps + CSM
             {

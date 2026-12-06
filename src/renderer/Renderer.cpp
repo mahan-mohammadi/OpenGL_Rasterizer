@@ -43,10 +43,12 @@ Renderer::Renderer(
       m_outlineShader(assetDirectory + "/shaders/outline.vert", assetDirectory + "/shaders/outline.frag"),
       m_blurShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/blur.frag"),
       m_postShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/postprocess.frag"),
+      m_fxaaShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/fxaa.frag"),
       m_shadowMap(2048),
       m_pointShadowMaps{PointShadowMap(512), PointShadowMap(512), PointShadowMap(512), PointShadowMap(512)},
       m_postProcessor(width, height),
-      m_ibl(assetDirectory + "/shaders/")
+      m_ibl(assetDirectory + "/shaders/"),
+      m_ssao(assetDirectory)
 {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
@@ -98,7 +100,7 @@ bool Renderer::validatePipeline(const RenderConfig& config, std::string* outRepo
     std::string reason;
 
     if (!m_sceneShader.isValid() || !m_depthShader.isValid() || !m_pointDepthShader.isValid() ||
-        !m_outlineShader.isValid() || !m_blurShader.isValid() || !m_postShader.isValid())
+        !m_ssao.valid() || !m_outlineShader.isValid() || !m_blurShader.isValid() || !m_postShader.isValid() || !m_fxaaShader.isValid())
     {
         if (outReport)
             *outReport = "One or more renderer shader programs are invalid";
@@ -311,6 +313,21 @@ void Renderer::render(
     m_stats.visibleItems = m_visibleIndices.size();
 
     const auto sceneStart = Clock::now();
+    m_ssaoActive = (safeConfig.enableSSAO || safeConfig.debugView == DebugViewMode::AmbientOcclusion)
+        && !safeConfig.enableWireframe && (safeConfig.debugView == DebugViewMode::None || safeConfig.debugView == DebugViewMode::AmbientOcclusion);
+    if (m_ssaoActive) {
+        m_ssao.resize(viewportWidth, viewportHeight);
+        m_ssao.beginGeometry(view, projection);
+        const Shader& shader = m_ssao.geometryShader();
+        for (auto idx : m_opaqueIndices) {
+            const auto& item = scene.items()[idx];
+            shader.setMat4("uModel", item.transform);
+            shader.setMat3("uNormalMatrix", item.normalMatrix);
+            drawItem(item, shader, false);
+        }
+        m_ssao.evaluate(projection, safeConfig.ssaoRadius, safeConfig.ssaoStrength);
+        m_stats.drawCalls += m_opaqueIndices.size() + 2;
+    }
     m_postProcessor.beginScenePass();
 
     if (safeConfig.enableWireframe)
@@ -362,9 +379,15 @@ void Renderer::render(
         safeConfig,
         m_blurShader,
         m_postShader,
-        m_shadowMap.depthTexture()
+        m_fxaaShader,
+        m_shadowMap.depthTexture(),
+        m_ssaoActive ? m_ssao.texture() : 0
     );
+    if (safeConfig.enableBloom && safeConfig.debugView == DebugViewMode::None)
+        m_stats.drawCalls += safeConfig.bloomPyramid ? 2 * safeConfig.bloomLevels - 1 : 10;
     ++m_stats.drawCalls; // fullscreen post-process pass
+    if (safeConfig.enableFXAA && safeConfig.debugView == DebugViewMode::None)
+        ++m_stats.drawCalls;
     m_stats.postPassMs = std::chrono::duration<double, std::milli>(Clock::now() - postStart).count();
 
     if (hasGpuQuery)
@@ -624,6 +647,13 @@ void Renderer::renderGeometryPass(
     }
 
     m_ibl.bind(m_sceneShader);
+    m_sceneShader.setInt("uScreenAO", 13);
+    m_sceneShader.setInt("uUseScreenAO", m_ssaoActive && !transparentPass ? 1 : 0);
+    m_sceneShader.setFloat("uViewportWidth", float(m_postProcessor.width()));
+    m_sceneShader.setFloat("uViewportHeight", float(m_postProcessor.height()));
+    glActiveTexture(GL_TEXTURE13);
+    glBindTexture(GL_TEXTURE_2D, m_ssaoActive ? m_ssao.texture() : 0);
+    glActiveTexture(GL_TEXTURE0);
 
     if (transparentPass)
     {
@@ -667,6 +697,8 @@ void Renderer::renderGeometryPass(
         glEnable(GL_CULL_FACE);
     }
 
+    glActiveTexture(GL_TEXTURE13);
+    glBindTexture(GL_TEXTURE_2D, 0);
     m_ibl.unbind();
     for (std::size_t i = 0; i < kMaxPointLights; ++i)
     {
@@ -720,6 +752,8 @@ void Renderer::configureLighting(
 
     m_sceneShader.setInt("uShadingMode", static_cast<int>(config.shadingMode));
     m_sceneShader.setInt("uToonBands", config.toonBands);
+    m_sceneShader.setInt("uEnablePCSS", config.enablePCSS ? 1 : 0);
+    m_sceneShader.setFloat("uShadowLightAngle", config.shadowLightAngle);
     m_sceneShader.setFloat("uBloomThreshold", config.bloomThreshold);
     m_sceneShader.setFloat("uIBLIntensity", config.iblIntensity);
 

@@ -81,6 +81,9 @@ public:
     void loadDefaultDemo();
     void loadShowcaseRealistic();
     void loadShowcaseStylized();
+    void loadGallery(bool neon);
+    void loadCrystalCavern();
+    void loadAncientTemple();
     void loadModel(const std::string& path);
     void loadBenchmarkScene(std::size_t objectCount);
 

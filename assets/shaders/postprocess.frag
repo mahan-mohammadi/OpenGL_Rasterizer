@@ -10,9 +10,13 @@ uniform sampler2DArray uShadowMap;
 uniform float uExposure;
 uniform int uEnableBloom;
 uniform float uBloomStrength;
+uniform int uBloomPyramid;
+uniform float uBloomNormalization;
 uniform int uEnablePosterize;
 uniform float uPosterizeLevels;
 uniform int uDebugView;
+uniform sampler2D uAOTexture;
+uniform int uHasAOTexture;
 
 vec3 acesToneMap(vec3 x)
 {
@@ -26,6 +30,10 @@ vec3 acesToneMap(vec3 x)
 
 void main()
 {
+    if (uDebugView == 5) {
+        FragColor = vec4(vec3(uHasAOTexture != 0 ? texture(uAOTexture,vTexCoord).r : 1.0),1.0);
+        return;
+    }
     if (uDebugView == 1)
     {
         // Normal visualization (already encoded in [0, 1])
@@ -66,7 +74,10 @@ void main()
     if (uEnableBloom != 0)
     {
         vec3 bloomColor = texture(uBloomTexture, vTexCoord).rgb;
-        hdrColor = mix(hdrColor, bloomColor, uBloomStrength);
+        if (uBloomPyramid != 0)
+            hdrColor += bloomColor * (uBloomStrength * uBloomNormalization);
+        else
+            hdrColor = mix(hdrColor, bloomColor, uBloomStrength);
     }
 
     vec3 mapped = acesToneMap(hdrColor * uExposure);
