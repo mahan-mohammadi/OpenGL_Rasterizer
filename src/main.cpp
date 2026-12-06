@@ -52,6 +52,9 @@ namespace
         int maxFrames = 0;
         int threads = 0;
         std::size_t stressObjects = 0;
+        float exposureOverride = -1.0f;
+        float iblOverride = -1.0f;
+        bool hideSkybox = false;
         bool ssao = false;
         bool fxaa = false;
         bool startStylized = false;
@@ -117,6 +120,25 @@ namespace
             {
                 options.stressObjects = static_cast<std::size_t>(std::max(1, std::atoi(argv[++i])));
             }
+            else if (arg == "--exposure" && i + 1 < argc)
+            {
+                char* end = nullptr;
+                const char* value = argv[++i];
+                const float v = std::strtof(value, &end);
+                if (end != value && *end == '\0' && std::isfinite(v) && v > 0.0f)
+                    options.exposureOverride = std::clamp(v, 0.05f, 10.0f);
+                else std::cerr << "Invalid --exposure value\n";
+            }
+            else if (arg == "--ibl-intensity" && i + 1 < argc)
+            {
+                char* end = nullptr;
+                const char* value = argv[++i];
+                const float v = std::strtof(value, &end);
+                if (end != value && *end == '\0' && std::isfinite(v) && v >= 0.0f)
+                    options.iblOverride = v;
+                else std::cerr << "Invalid --ibl-intensity value\n";
+            }
+            else if (arg == "--no-skybox") { options.hideSkybox = true; }
             else if (arg == "--fxaa") { options.fxaa = true; }
             else if (arg == "--ssao") { options.ssao = true; }
             else if (arg == "--stylized")
@@ -441,6 +463,9 @@ int main(int argc, char* argv[])
         renderConfig.enableFXAA = options.fxaa;
         renderConfig.enableWireframe = options.wireframe;
         renderConfig.debugView = options.debugView;
+        if (options.exposureOverride > 0.0f) renderConfig.exposure = options.exposureOverride;
+        if (options.iblOverride >= 0.0f) renderConfig.iblIntensity = options.iblOverride;
+        if (options.hideSkybox) renderConfig.enableSkybox = false;
 
         std::string validationReport;
         if (!renderer.validatePipeline(renderConfig, &validationReport))
