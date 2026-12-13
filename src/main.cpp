@@ -60,6 +60,9 @@ namespace
         int bloomLevels = 5;
         float bloomStrength = -1.0f;
         bool ssao = false;
+        bool noTransmission = false;
+        bool ssr = false;
+        int ssrSteps = 32;
         bool fxaa = false;
         bool pcss = false;
         float shadowLightAngle = 2.0f;
@@ -168,6 +171,9 @@ namespace
                 else std::cerr << "Invalid --shadow-light-angle (0.1 to 8 degrees)\n";
             }
             else if (arg == "--fxaa") { options.fxaa = true; }
+            else if (arg == "--ssr") { options.ssr = true; }
+            else if (arg == "--ssr-steps" && i + 1 < argc) { options.ssrSteps = std::clamp(std::atoi(argv[++i]), 8, 64); }
+            else if (arg == "--no-transmission") { options.noTransmission = true; }
             else if (arg == "--ssao") { options.ssao = true; }
             else if (arg == "--stylized")
             {
@@ -218,6 +224,9 @@ namespace
                   << "[Stats] FPS: " << stats.fps
                   << " | CPU: " << stats.cpuFrameMs << " ms"
                   << " | GPU: " << stats.gpuFrameMs << " ms"
+                  << " | HDR copies: " << stats.transmissionCopies
+                  << " | SSR copies: " << stats.ssrCopies
+                  << " | SSR draws: " << stats.ssrDraws
                   << " | Draws: " << stats.drawCalls
                   << " | Visible: " << stats.visibleItems << "/" << stats.totalItems
                   << " | Style: " << (config.shadingMode == ShadingMode::PBR ? "Realistic" : "Stylized")
@@ -488,6 +497,9 @@ int main(int argc, char* argv[])
             ? RenderConfig::stylizedPreset()
             : RenderConfig::realisticPreset();
         renderConfig.enableSSAO = options.ssao;
+        renderConfig.enableTransmission = !options.noTransmission;
+        renderConfig.enableSSR = options.ssr;
+        renderConfig.ssrSteps = options.ssrSteps;
         renderConfig.enableFXAA = options.fxaa;
         renderConfig.enablePCSS = options.pcss;
         renderConfig.shadowLightAngle = options.shadowLightAngle;
@@ -526,6 +538,14 @@ int main(int argc, char* argv[])
         else if (options.sceneName == "neon" || options.sceneName == "gallery")
         {
             scene.loadGallery(options.sceneName == "neon");
+        }
+        else if (options.sceneName == "reflection")
+        {
+            scene.loadReflectionLab();
+        }
+        else if (options.sceneName == "optics")
+        {
+            scene.loadOpticsLab();
         }
         else if (options.sceneName == "temple")
         {

@@ -1,6 +1,6 @@
 # OpenGL Real-Time Renderer
 
-![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C) ![OpenGL](https://img.shields.io/badge/OpenGL-3.3_Core-5586A4) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey) ![Milestone](https://img.shields.io/badge/milestone-9_complete-success)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C) ![OpenGL](https://img.shields.io/badge/OpenGL-3.3_Core-5586A4) ![Platform](https://img.shields.io/badge/platform-Linux-lightgrey) ![Milestone](https://img.shields.io/badge/milestone-10.2_integration-blue)
 
 A Linux-first C++20 graphics renderer exploring physically based lighting, non-photorealistic shading and cinematic post-processing through a shared OpenGL forward pipeline. Built as a graphics programming project with procedural scenes, imported models, CPU parallelism, explicit GPU resource ownership and reproducible performance experiments.
 
@@ -34,6 +34,8 @@ A Linux-first C++20 graphics renderer exploring physically based lighting, non-p
 | Material Gallery | `--scene gallery` | Metal and roughness variation under studio illumination |
 | Crystal Cavern | `--scene cavern` | Faceted emissive crystals and multiscale glow |
 | Ancient Temple | `--scene temple` | Classical architecture and contact-hardening shadows |
+| Optics Lab | `--scene optics` | Clear, absorbing, rough and dispersive glass |
+| Reflection Lab | `--scene reflection` | Emissive columns, chrome spheres and three floor roughness levels |
 | Stress | `--scene stress` | Culling and CPU workload testing |
 
 All built-in scenes can be rendered without external model downloads. Geometry selection and shading style are independent.
@@ -41,6 +43,8 @@ All built-in scenes can be rendered without external model downloads. Geometry s
 ## Capabilities
 
 - **Materials and lighting:** Cook–Torrance GGX metallic/roughness PBR, tangent-space normal maps, material AO and emission, directional and point lights, split-sum IBL with irradiance, prefiltered environment maps and a BRDF LUT.
+- **Screen-space reflections (M10.2):** Optional view-space ray marching, depth-crossing refinement, roughness filtering and environment fallback in a depth-equal opaque re-shading pass.
+- **Transmission (M10.1):** Screen-space dielectric refraction, Beer–Lambert attenuation, IOR-derived Fresnel, rough transmission and approximate RGB dispersion using a separate opaque HDR snapshot.
 - **Stylization:** Toon lighting bands, rim lighting, stencil-masked inverted-hull outlines and posterization.
 - **Shadows:** Three 2048 × 2048 directional cascades with texel snapping, fixed-radius PCF or optional PCSS; cached point-light cubemap shadows with PCF.
 - **Ambient occlusion:** Optional half-resolution SSAO using depth and geometric normals, 16 samples and bilateral filtering; applied to indirect diffuse lighting.
@@ -92,6 +96,10 @@ On supported NVIDIA hybrid systems, try `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDO
 ./build/renderer --scene temple --fxaa --pcss \
     --shadow-light-angle 2.0 --bloom-pyramid
 
+# Optics lab: compare glass against the original alpha-blend approximation
+./build/renderer --scene optics --fxaa --bloom-pyramid
+./build/renderer --scene optics --fxaa --bloom-pyramid --no-transmission
+
 # Inspect ambient occlusion
 ./build/renderer --scene realistic --ssao --inspect ao
 ```
@@ -115,19 +123,22 @@ Other tested environments: [Empty Warehouse 01](https://polyhaven.com/a/empty_wa
 
 | Option | Description |
 | --- | --- |
-| `--scene NAME` | `demo`, `realistic`, `stylized`, `neon`, `gallery`, `cavern`, `temple`, `stress` |
+| `--scene NAME` | `demo`, `realistic`, `stylized`, `neon`, `gallery`, `cavern`, `temple`, `optics`, `stress` |
 | `--stylized` | Start in Toon mode |
 | `--env PATH` | Equirectangular Radiance HDR environment |
 | `--exposure X` | Exposure override (positive, clamped to 0.05–10) |
 | `--ibl-intensity X` | Nonnegative environment lighting multiplier |
 | `--no-skybox` | Hide environment background, retain IBL |
 | `--fxaa` | Enable FXAA |
+| `--ssr` | Enable screen-space reflections (off by default) |
+| `--ssr-steps N` | Ray-march samples (8–64, default 32); requires `--ssr` |
 | `--ssao` | Enable SSAO |
 | `--pcss` | Enable directional PCSS |
 | `--shadow-light-angle X` | Light angular radius in degrees (0.1–8; default 2) |
 | `--bloom-pyramid` | Select multiscale bloom instead of Gaussian |
 | `--bloom-levels N` | Pyramid depth (1–6; default 5) |
 | `--bloom-strength X` | Bloom strength (0–1) |
+| `--no-transmission` | Disable screen-space glass; use alpha fallback |
 | `--no-bloom` | Disable bloom |
 | `--width W --height H` | Requested window size; actual framebuffer can differ |
 | `--threads N` | CPU worker count |
@@ -171,8 +182,12 @@ flowchart TD
     D --> E[Half-resolution AO and bilateral filter]
     E --> F[Forward HDR opaque shading]
     C -->|No| F
-    F --> G[Optional outlines, skybox and sorted transparency]
-    G --> H[Gaussian or multiscale bloom]
+    F --> G[Optional outlines and skybox]
+    G --> T{Visible transmissive material?}
+    T -->|Yes| U[Copy HDR color and depth; generate color mips]
+    U --> V[Sorted transparency and refraction]
+    T -->|No| V
+    V --> H[Gaussian or multiscale bloom]
     H --> I[Exposure, ACES, gamma and optional posterization]
     I --> J[Optional FXAA]
     J --> K[Display framebuffer]
@@ -192,6 +207,85 @@ The diagram describes the final-image path; debug views can bypass post-processi
 | `PostProcessor` | HDR composition, bloom and FXAA |
 | `GLResource` | Resource ownership |
 | `ThreadPool`, `Frustum` | CPU parallel work and visibility |
+
+### M10.1 — Optics Lab
+
+The four samples, left to right, demonstrate clear glass, green absorption,
+frosted glass and RGB dispersion. The patterned wall provides a reference for
+refraction. The feature is enabled by default for explicitly transmissive PBR
+materials; the existing scenes retain their original material values.
+
+To define a procedural glass material:
+
+```cpp
+MaterialParams glass;
+glass.metallic = 0.0f;
+glass.albedo = glm::vec3(1.0f);
+glass.roughness = 0.04f;
+glass.transmission = 1.0f;
+glass.ior = 1.5f;
+glass.thickness = 1.0f;
+glass.attenuationColor = {0.15f, 0.8f, 0.45f};
+glass.attenuationDistance = 1.5f;
+glass.dispersion = 0.04f;
+```
+
+Transmission reduces diffuse lighting while retaining specular reflections.
+The shader uses Snell refraction and projects a thickness-based ray endpoint
+into a copy of the opaque HDR image. Fresnel weights reflection and
+transmission; Beer–Lambert attenuation uses `pow(attenuationColor,
+pathLength / attenuationDistance)`. Roughness selects a mip level, and
+optional dispersion samples red and blue with different IORs. A depth check
+rejects foreground samples; offscreen samples use the prefiltered environment.
+Only one color/depth snapshot is captured per eligible frame; textures are
+allocated lazily and resized on demand. The `HDR copies` statistic counts
+snapshot pairs, not individual GL copy calls.
+
+This is a single-interface approximation, not volumetric ray tracing. It does
+not support internal reflections, accurate exit surfaces, overlapping glass,
+caustics, imported glTF transmission extensions or wavelength-resolved optics.
+Toon and diagnostic views use the alpha fallback. The M9 alpha materials are
+unchanged.
+
+## Screen-space reflections (M10.2)
+
+```bash
+./build/renderer --scene reflection --fxaa --stats
+./build/renderer --scene reflection --fxaa --ssr --ssr-steps 16 --stats
+./build/renderer --scene neon --fxaa --ssr --ssr-steps 32
+./build/renderer --scene optics --ssr --fxaa --stats
+```
+
+SSR captures the opaque HDR color (with mipmaps) and depth after the skybox,
+then re-shades potentially glossy opaque items with `GL_EQUAL` and depth writes
+disabled. Rays march in view space, detect front-to-back depth crossings,
+refine hits with five binary subdivisions, reject excessive depth thickness,
+and fade near edges, at distance and for rough surfaces. The hit radiance
+replaces the prefiltered IBL specular sample, retaining the BRDF and Fresnel
+weighting. The original environment is used on misses. When both SSR and glass
+are enabled, a second capture after SSR provides the updated opaque background
+for transmission. `SSR copies`, `SSR draws` and `HDR copies` (transmission)
+report the extra snapshot pairs and draw calls. No extra snapshot is allocated
+or copied for SSR when disabled. The new pass is disabled in Toon, wireframe
+and existing diagnostic modes. This forward-compatible first implementation
+repeats opaque lighting for eligible objects and is more expensive than a
+purpose-built deferred or tiled SSR pass. It cannot see offscreen geometry,
+transparent objects or multiple reflection bounces; thin geometry and depth
+discontinuities can cause missed hits or artifacts. Roughness filtering is an
+approximation, not stochastic glossy reflection tracing.
+
+### Verification status
+
+M10.2 shaders compiled and linked on Mesa OpenGL 3.3; snapshot operations were
+checked in a surfaceless EGL context. A synthetic depth-plane GPU test exercised
+a known hit, rough-surface, offscreen and sky-depth fallbacks. C++ integration and visual regression
+remain to be run on a development machine with GLFW, GLM, Assimp and stb.
+
+The first user-reported M10.1 benchmark (1153 × 1254, 120.11 FPS enabled,
+128.03 FPS disabled) lacked the `HDR copies` field and reported 5 total items
+rather than the 39-item Optics Lab in this source. Treat those measurements as
+unverified for transmission until the rebuilt executable reports the expected
+scene and counters.
 
 ## Performance
 
@@ -265,6 +359,18 @@ cmake --build build -j$(nproc) && ./build/test_renderer
 
 All 14 reported checks passed at the end of Milestone 9, including resource lifetime, missing assets, telemetry, SSAO, FXAA, both bloom paths, style/debug switching, culling, camera/capture, original showcases, new showcases, PCSS and shadow/transparency regression coverage. Missing-asset warnings in this suite are intentional. A successful smoke test does not establish visual accuracy or optimal performance.
 
+### M10.1 verification status
+
+The updated scene shader pair compiled and linked on Mesa 25.0.7 llvmpipe with
+an OpenGL 3.3 core context. HDR color copying, mip generation and copying a
+packed depth/stencil buffer into a depth texture were exercised without GL
+errors in an isolated EGL context. The new `test_renderer` regression case
+checks glass/fallback pixel differences, one snapshot per eligible frame,
+resize behavior and Toon fallback. The full C++ build and this regression case
+have **not yet been run**: the development environment lacked GLFW, GLM,
+Assimp and stb, and package downloads were unavailable. No M10 performance
+measurements or showcase screenshots are claimed yet.
+
 ## Roadmap
 
 - [x] M1–3: Core rasterization, camera, textures and model import
@@ -277,13 +383,18 @@ All 14 reported checks passed at the end of Milestone 9, including resource life
 - [x] M9.4: HDRI controls
 - [x] M9.5: Multiscale bloom and Crystal Cavern
 - [x] M9.6: Directional PCSS and Ancient Temple
-- [ ] M10: Transmission/refraction, absorption and dispersion, SSR, advanced PBR materials, SSAO optimization, quality presets, EXR and per-pass profiling
+- [ ] M10: Advanced materials and screen-space optics
+  - [x] M10.1: Screen-space transmission/refraction, absorption, approximate dispersion and Optics Lab implementation (full integration test pending)
+  - [x] M10.2: Screen-space reflections and Reflection Lab (integration tests pending)
+  - [ ] M10.3: Advanced PBR material layers and asset import
+  - [ ] M10.4: SSAO optimization and quality presets
+  - [ ] M10.5: OpenEXR and per-pass profiling
 - [ ] M11: Volumetric lighting, depth of field and atmospheric scattering
 - [ ] M12: Procedural worlds and specialized relativistic rendering experiments
 
 ## Known limitations
 
-SSAO has measurable GPU overhead and may exhibit self-occlusion or edge artifacts. FXAA can soften fine details and does not address temporal aliasing. PCSS is directional-only, uses bounded sampling and may show noise or cascade discontinuities; its full visual validation is pending. Glass currently uses alpha blending rather than physically modeled transmission. Crystal Cavern's emissive crystals are opaque. OpenEXR, screen-space reflections and volumetric effects are not implemented. The engine is intentionally a forward OpenGL renderer rather than a full scene editor or physics engine.
+SSAO has measurable GPU overhead and may exhibit self-occlusion or edge artifacts. FXAA can soften fine details and does not address temporal aliasing. PCSS is directional-only, uses bounded sampling and may show noise or cascade discontinuities; its full visual validation is pending. Legacy glass still uses alpha blending; the Optics Lab uses approximate screen-space transmission with no multilayer refraction or caustics. Crystal Cavern's emissive crystals are opaque. SSR is optional and limited to visible opaque geometry, with no temporal accumulation or multi-bounce reflections. OpenEXR and volumetric effects are not implemented. The engine is intentionally a forward OpenGL renderer rather than a full scene editor or physics engine.
 
 ## Credits
 

@@ -41,6 +41,13 @@ uniform int uUseScreenAO;
 uniform float uViewportWidth, uViewportHeight;
 uniform vec3 uEmissive;
 uniform float uOpacity;
+uniform int uUseTransmission;
+uniform float uTransmission, uIOR, uThickness, uAttenuationDistance, uDispersion;
+uniform vec3 uAttenuationColor;
+uniform sampler2D uTransmissionColor, uTransmissionDepth;
+uniform mat4 uTransmissionVP;
+uniform mat4 uView, uProjection;
+uniform int uUseSSR, uSSRSteps;
 uniform vec3 uRimColor;
 uniform float uRimStrength;
 
@@ -264,7 +271,8 @@ vec3 evalPBR(
     vec3 albedo,
     float metallic,
     float roughness,
-    vec3 F0
+    vec3 F0,
+    float transmission
 )
 {
     vec3 H = normalize(V + L);
@@ -279,7 +287,7 @@ vec3 evalPBR(
     vec3 kS = F;
     vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
     float NdotL = max(dot(N, L), 0.0);
-    return (kD * albedo / PI + specular) * radiance * NdotL;
+    return (kD * albedo * (1.0 - transmission) / PI + specular) * radiance * NdotL;
 }
 
 vec3 evalToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughness)
@@ -299,7 +307,83 @@ vec3 evalToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughnes
     return (albedo * quantized + vec3(specBand) + uRimColor * rimBand) * radiance;
 }
 
-vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float ao, float screenAO, vec3 F0)
+// Positive eye-space depth for the renderer's perspective projection.
+float ssrLinearDepth(float depth)
+{
+    return uProjection[3][2] / (depth * 2.0 - 1.0 + uProjection[2][2]);
+}
+
+bool ssrProbe(vec3 p, out vec2 uv, out float delta, out bool geometry)
+{
+    vec4 clip = uProjection * vec4(p, 1.0);
+    if (clip.w <= 0.0) return false;
+    vec3 ndc = clip.xyz / clip.w;
+    uv = ndc.xy * 0.5 + 0.5;
+    if (any(greaterThan(abs(ndc), vec3(1.0)))) return false;
+    float d = textureLod(uTransmissionDepth, uv, 0.0).r;
+    geometry = d < 0.999999;
+    delta = -p.z - ssrLinearDepth(d);
+    return true;
+}
+
+vec3 screenReflection(vec3 N, vec3 R, float roughness, vec3 fallback)
+{
+    if (uUseSSR == 0 || roughness >= 0.65) return fallback;
+    vec3 origin = (uView * vec4(vWorldPos, 1.0)).xyz;
+    vec3 ray = normalize(mat3(uView) * R);
+    // Offset along the surface normal to avoid immediately hitting the source.
+    origin += normalize(mat3(uView) * N) * max(0.035, -origin.z * 0.002);
+    float previousT = 0.0;
+    vec2 uv;
+    float previousDelta;
+    bool hasGeometry;
+    if (!ssrProbe(origin, uv, previousDelta, hasGeometry)) return fallback;
+    float maxDistance = 18.0;
+    int steps = clamp(uSSRSteps, 8, 64);
+    for (int i = 1; i <= 64; ++i)
+    {
+        if (i > steps) break;
+        float fraction = float(i) / float(steps);
+        float t = 0.04 + maxDistance * fraction * sqrt(fraction);
+        float delta;
+        if (!ssrProbe(origin + ray * t, uv, delta, hasGeometry)) break;
+        // Look for a front-to-back depth crossing, not simply any hidden point.
+        if (hasGeometry && delta >= 0.0 && previousDelta < 0.0)
+        {
+            float lo = previousT, hi = t;
+            for (int j = 0; j < 5; ++j)
+            {
+                float mid = (lo + hi) * 0.5;
+                vec2 midUV; float midDelta; bool midGeometry;
+                if (!ssrProbe(origin + ray * mid, midUV, midDelta, midGeometry)) return fallback;
+                if (midGeometry && midDelta >= 0.0) hi = mid;
+                else lo = mid;
+            }
+            vec3 hit = origin + ray * hi;
+            if (!ssrProbe(hit, uv, delta, hasGeometry)) return fallback;
+            float thickness = 0.10 + 0.012 * abs(hit.z);
+            if (hasGeometry && hi > 0.09 && delta >= 0.0 && delta < thickness)
+            {
+                float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+                float confidence = smoothstep(0.0, 0.075, edge)
+                    * (1.0 - smoothstep(0.35, 0.65, roughness))
+                    * (1.0 - smoothstep(12.0, maxDistance, hi))
+                    * (1.0 - smoothstep(thickness * 0.5, thickness, delta));
+                float maxLod = floor(log2(float(max(textureSize(uTransmissionColor, 0).x,
+                                                   textureSize(uTransmissionColor, 0).y))));
+                vec3 reflected = textureLod(uTransmissionColor, uv,
+                    min(maxLod, roughness * roughness * 12.0)).rgb;
+                // The local HDR radiance is already lit; do not scale it by IBL intensity.
+                return mix(fallback, reflected, confidence);
+            }
+        }
+        previousT = t;
+        previousDelta = delta;
+    }
+    return fallback;
+}
+
+vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float ao, float screenAO, vec3 F0, float transmission)
 {
     vec3 irradiance = texture(uIrradianceMap, N).rgb;
 
@@ -316,9 +400,30 @@ vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float
     vec3 R = reflect(-V, N);
     vec3 prefilteredColor = textureLod(uPrefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb;
     vec2 brdf = texture(uBrdfLUT, vec2(NdotV, roughness)).rg;
-    vec3 specular = prefilteredColor * (F * brdf.x + brdf.y);
+    vec3 reflected = screenReflection(N, R, roughness, prefilteredColor * uIBLIntensity);
+    vec3 specular = reflected * (F * brdf.x + brdf.y);
 
-    return (kD * diffuse * screenAO + specular) * ao * uIBLIntensity;
+    return (kD * diffuse * screenAO * (1.0 - transmission) * uIBLIntensity + specular) * ao;
+}
+
+// Single-interface screen-space approximation, with a roughness-filtered
+// opaque HDR snapshot and a prefiltered environment fallback at screen edges.
+vec3 sampleTransmission(vec3 N, vec3 V, float ior, float path, float roughness)
+{
+    vec3 ray = refract(-V, N, 1.0 / ior);
+    if (dot(ray, ray) < 1e-6) ray = reflect(-V, N);
+    vec4 projected = uTransmissionVP * vec4(vWorldPos + ray * path, 1.0);
+    vec3 fallback = textureLod(uPrefilterMap, ray, roughness * MAX_REFLECTION_LOD).rgb * uIBLIntensity;
+    if (projected.w <= 0.0) return fallback;
+    vec2 uv = projected.xy / projected.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return fallback;
+    // Avoid sampling opaque foreground objects closer than the glass entry.
+    if (texture(uTransmissionDepth, uv).r + 0.0001 < gl_FragCoord.z) return fallback;
+    float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
+    float maxLod = floor(log2(float(max(textureSize(uTransmissionColor, 0).x,
+                                       textureSize(uTransmissionColor, 0).y))));
+    vec3 screen = textureLod(uTransmissionColor, uv, roughness * min(maxLod, 7.0)).rgb;
+    return mix(fallback, screen, smoothstep(0.0, 0.035, edge));
 }
 
 void main()
@@ -361,7 +466,11 @@ void main()
     }
 
     vec3 V = normalize(viewPos - vWorldPos);
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    float transmission = (uUseTransmission != 0 && uShadingMode == 0)
+        ? clamp(uTransmission, 0.0, 1.0) * (1.0 - metallic) : 0.0;
+    float ior = clamp(uIOR, 1.0, 3.0);
+    float dielectricF0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
+    vec3 F0 = mix(vec3(transmission > 0.0 ? dielectricF0 : 0.04), albedo, metallic);
 
     vec3 Lo = vec3(0.0);
 
@@ -370,7 +479,7 @@ void main()
     vec3 dirRadiance = directionalLight.color * directionalLight.intensity * (1.0 - dirShadow);
 
     if (uShadingMode == 0)
-        Lo += evalPBR(N, V, dirL, dirRadiance, albedo, metallic, clampedRoughness, F0);
+        Lo += evalPBR(N, V, dirL, dirRadiance, albedo, metallic, clampedRoughness, F0, transmission);
     else
         Lo += evalToon(N, V, dirL, dirRadiance, albedo, clampedRoughness);
 
@@ -386,14 +495,35 @@ void main()
         vec3 radiance = pointLights[i].color * pointLights[i].intensity * attenuation * (1.0 - ptShadow);
 
         if (uShadingMode == 0)
-            Lo += evalPBR(N, V, L, radiance, albedo, metallic, clampedRoughness, F0);
+            Lo += evalPBR(N, V, L, radiance, albedo, metallic, clampedRoughness, F0, transmission);
         else
             Lo += evalToon(N, V, L, radiance, albedo, clampedRoughness);
     }
 
     float screenAO = uUseScreenAO != 0 ? texture(uScreenAO, gl_FragCoord.xy / vec2(uViewportWidth,uViewportHeight)).r : 1.0;
-    vec3 ambient = evalIBL(N, V, albedo, metallic, clampedRoughness, ao, screenAO, F0);
+    vec3 ambient = evalIBL(N, V, albedo, metallic, clampedRoughness, ao, screenAO, F0, transmission);
     vec3 color = ambient + Lo + emissive;
+
+    if (transmission > 0.0)
+    {
+        vec3 ray = refract(-V, N, 1.0 / ior);
+        float path = max(uThickness, 0.0) / max(abs(dot(ray, N)), 0.25);
+        vec3 transmitted = sampleTransmission(N, V, ior, path, clampedRoughness);
+        float spread = clamp(uDispersion, 0.0, 0.25);
+        if (spread > 0.0)
+        {
+            transmitted.r = sampleTransmission(N, V, max(1.0, ior - spread), path, clampedRoughness).r;
+            transmitted.b = sampleTransmission(N, V, min(3.0, ior + spread), path, clampedRoughness).b;
+        }
+        vec3 attenuation = pow(clamp(uAttenuationColor, vec3(0.001), vec3(1.0)),
+                               vec3(path / max(uAttenuationDistance, 0.001)));
+        vec3 F = fresnelSchlick(max(dot(N, V), 0.0), F0);
+        color += transmitted * attenuation * (1.0 - F) * transmission;
+        // Background already included in color; do not alpha blend it twice.
+        alpha = texAlbedo.a;
+    }
+    else if (uTransmission > 0.0)
+        alpha *= 1.0 - 0.72 * clamp(uTransmission, 0.0, 1.0);
 
     FragColor = vec4(color, alpha);
 

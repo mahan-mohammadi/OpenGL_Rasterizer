@@ -84,6 +84,8 @@ public:
     void loadGallery(bool neon);
     void loadCrystalCavern();
     void loadAncientTemple();
+    void loadOpticsLab();
+    void loadReflectionLab();
     void loadModel(const std::string& path);
     void loadBenchmarkScene(std::size_t objectCount);
 

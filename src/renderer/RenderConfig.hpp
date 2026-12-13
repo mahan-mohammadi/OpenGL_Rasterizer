@@ -27,6 +27,9 @@ struct RenderConfig
     float exposure = 1.0f;
     float iblIntensity = 1.0f;
     bool enableSSAO = false;
+    bool enableTransmission = true; // only affects explicitly transmissive materials
+    bool enableSSR = false; // optional second opaque shading pass
+    int ssrSteps = 32;
     bool enableFXAA = false;
     bool enablePCSS = false;
     float shadowLightAngle = 2.0f; // angular radius in degrees
@@ -82,6 +85,9 @@ struct RenderConfig
     void applyStylePreset(ShadingMode mode)
     {
         const bool ssao = enableSSAO;
+        const bool transmission = enableTransmission;
+        const bool ssr = enableSSR;
+        const int steps = ssrSteps;
         const bool fxaa = enableFXAA;
         const bool pcss = enablePCSS;
         const float lightAngle = shadowLightAngle;
@@ -93,6 +99,9 @@ struct RenderConfig
         *this = (mode == ShadingMode::Toon) ? stylizedPreset() : realisticPreset();
         enableWireframe = wireframe;
         enableSSAO = ssao;
+        enableTransmission = transmission;
+        enableSSR = ssr;
+        ssrSteps = steps;
         enableFXAA = fxaa;
         enablePCSS = pcss;
         shadowLightAngle = lightAngle;
@@ -105,7 +114,7 @@ struct RenderConfig
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (!(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if (ssrSteps < 8 || ssrSteps > 64 || !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -117,6 +126,7 @@ struct RenderConfig
 
     void sanitize()
     {
+        ssrSteps = std::clamp(ssrSteps, 8, 64);
         shadowLightAngle = (shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ? shadowLightAngle : 2.0f;
         bloomLevels = std::clamp(bloomLevels, 1, 6);
         ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
@@ -143,5 +153,14 @@ struct MaterialParams
     float opacity = 1.0f;
     bool doubleSided = false;
 
-    bool isTransparent() const { return opacity < 0.999f; }
+    // Appended to preserve existing aggregate material initializers.
+    float transmission = 0.0f; // fraction of dielectric diffuse light transmitted
+    float ior = 1.5f;
+    float thickness = 0.5f; // approximate path length in scene units
+    glm::vec3 attenuationColor{1.0f}; // transmittance at attenuationDistance
+    float attenuationDistance = 1.0f;
+    float dispersion = 0.0f; // red/blue IOR offset around green
+
+    bool isTransmissive() const { return transmission > 0.0f; }
+    bool isTransparent() const { return opacity < 0.999f || isTransmissive(); }
 };

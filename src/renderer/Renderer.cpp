@@ -357,6 +357,37 @@ void Renderer::render(
         ++m_stats.drawCalls;
     }
 
+    // Re-shade only potentially glossy opaque items against the immutable
+    // first-pass HDR snapshot. The original depth buffer rejects hidden surfaces.
+    m_reflectionIndices.clear();
+    if (safeConfig.enableSSR && !safeConfig.enableWireframe &&
+        safeConfig.shadingMode == ShadingMode::PBR && safeConfig.debugView == DebugViewMode::None)
+    {
+        for (auto idx : m_opaqueIndices)
+            if (items[idx].material.roughness < 0.65f || items[idx].model)
+                m_reflectionIndices.push_back(idx);
+        if (!m_reflectionIndices.empty())
+        {
+            captureOpticalBackground();
+            ++m_stats.ssrCopies;
+            renderGeometryPass(scene, m_reflectionIndices, view, projection,
+                m_cachedCascadeMatrices, m_cachedCascadeSplits, safeConfig, false, true);
+            m_stats.ssrDraws = m_reflectionIndices.size();
+            m_stats.drawCalls += m_stats.ssrDraws;
+        }
+    }
+
+    m_transmissionActive = safeConfig.enableTransmission && !safeConfig.enableWireframe &&
+        safeConfig.shadingMode == ShadingMode::PBR && safeConfig.debugView == DebugViewMode::None &&
+        std::any_of(m_transparentIndices.begin(), m_transparentIndices.end(), [&](std::size_t i) {
+            return items[i].material.isTransmissive();
+        });
+    if (m_transmissionActive)
+    {
+        captureOpticalBackground();
+        ++m_stats.transmissionCopies;
+    }
+
     if (!m_transparentIndices.empty())
     {
         if (safeConfig.enableWireframe)
@@ -589,6 +620,39 @@ std::size_t Renderer::renderPointShadowPasses(
     return totalDraws;
 }
 
+void Renderer::captureOpticalBackground()
+{
+    const int w = m_postProcessor.width(), h = m_postProcessor.height();
+    glActiveTexture(GL_TEXTURE0);
+    if (!m_transmissionColor) glGenTextures(1, m_transmissionColor.ptr());
+    if (!m_transmissionDepth) glGenTextures(1, m_transmissionDepth.ptr());
+    if (w != m_transmissionWidth || h != m_transmissionHeight)
+    {
+        glBindTexture(GL_TEXTURE_2D, m_transmissionColor.get());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, m_transmissionDepth.get());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        m_transmissionWidth = w;
+        m_transmissionHeight = h;
+    }
+    // The HDR framebuffer remains bound; copy to separate textures to avoid feedback.
+    glReadBuffer(GL_COLOR_ATTACHMENT0);
+    glBindTexture(GL_TEXTURE_2D, m_transmissionColor.get());
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, m_transmissionDepth.get());
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+    glBindTexture(GL_TEXTURE_2D, 0);
+}
+
 void Renderer::renderGeometryPass(
     const Scene& scene,
     const std::vector<std::size_t>& indices,
@@ -597,7 +661,8 @@ void Renderer::renderGeometryPass(
     const std::array<glm::mat4, ShadowMap::kCascadeCount>& cascadeMatrices,
     const std::array<float, ShadowMap::kCascadeCount>& cascadeSplits,
     const RenderConfig& config,
-    bool transparentPass
+    bool transparentPass,
+    bool reflectionPass
 )
 {
     const glm::vec3 cameraPosition = glm::vec3(glm::inverse(view)[3]);
@@ -647,6 +712,16 @@ void Renderer::renderGeometryPass(
     }
 
     m_ibl.bind(m_sceneShader);
+    m_sceneShader.setInt("uTransmissionColor", 14);
+    m_sceneShader.setInt("uTransmissionDepth", 15);
+    m_sceneShader.setInt("uUseTransmission", transparentPass && m_transmissionActive ? 1 : 0);
+    m_sceneShader.setMat4("uTransmissionVP", projection * view);
+    m_sceneShader.setInt("uUseSSR", reflectionPass ? 1 : 0);
+    m_sceneShader.setInt("uSSRSteps", config.ssrSteps);
+    glActiveTexture(GL_TEXTURE14);
+    glBindTexture(GL_TEXTURE_2D, (reflectionPass || (transparentPass && m_transmissionActive)) ? m_transmissionColor.get() : 0);
+    glActiveTexture(GL_TEXTURE15);
+    glBindTexture(GL_TEXTURE_2D, (reflectionPass || (transparentPass && m_transmissionActive)) ? m_transmissionDepth.get() : 0);
     m_sceneShader.setInt("uScreenAO", 13);
     m_sceneShader.setInt("uUseScreenAO", m_ssaoActive && !transparentPass ? 1 : 0);
     m_sceneShader.setFloat("uViewportWidth", float(m_postProcessor.width()));
@@ -655,7 +730,13 @@ void Renderer::renderGeometryPass(
     glBindTexture(GL_TEXTURE_2D, m_ssaoActive ? m_ssao.texture() : 0);
     glActiveTexture(GL_TEXTURE0);
 
-    if (transparentPass)
+    if (reflectionPass)
+    {
+        glDisable(GL_BLEND);
+        glDepthFunc(GL_EQUAL);
+        glDepthMask(GL_FALSE);
+    }
+    else if (transparentPass)
     {
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -678,16 +759,17 @@ void Renderer::renderGeometryPass(
     for (std::size_t idx : indices)
     {
         const RenderItem& item = items[idx];
-        if (transparentPass && item.material.doubleSided)
-            glDisable(GL_CULL_FACE);
+        // The approximation evaluates only the entry surface of closed glass.
+        const bool twoSided = transparentPass && item.material.doubleSided &&
+            !(m_transmissionActive && item.material.isTransmissive());
+        if (twoSided) glDisable(GL_CULL_FACE);
 
         applyMaterial(m_sceneShader, item.material);
         m_sceneShader.setMat4("uModel", item.transform);
         m_sceneShader.setMat3("uNormalMatrix", item.normalMatrix);
         drawItem(item, m_sceneShader, true);
 
-        if (transparentPass && item.material.doubleSided)
-            glEnable(GL_CULL_FACE);
+        if (twoSided) glEnable(GL_CULL_FACE);
     }
 
     if (transparentPass)
@@ -697,6 +779,14 @@ void Renderer::renderGeometryPass(
         glEnable(GL_CULL_FACE);
     }
 
+    if (reflectionPass)
+    {
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+    }
+
+    glActiveTexture(GL_TEXTURE15); glBindTexture(GL_TEXTURE_2D, 0);
+    glActiveTexture(GL_TEXTURE14); glBindTexture(GL_TEXTURE_2D, 0);
     glActiveTexture(GL_TEXTURE13);
     glBindTexture(GL_TEXTURE_2D, 0);
     m_ibl.unbind();
@@ -790,6 +880,12 @@ void Renderer::applyMaterial(const Shader& shader, const MaterialParams& mat)
     shader.setFloat("uOpacity", mat.opacity);
     shader.setVec3("uRimColor", mat.rimColor);
     shader.setFloat("uRimStrength", mat.rimStrength);
+    shader.setFloat("uTransmission", mat.transmission);
+    shader.setFloat("uIOR", mat.ior);
+    shader.setFloat("uThickness", mat.thickness);
+    shader.setVec3("uAttenuationColor", mat.attenuationColor);
+    shader.setFloat("uAttenuationDistance", mat.attenuationDistance);
+    shader.setFloat("uDispersion", mat.dispersion);
 }
 
 void Renderer::drawItem(const RenderItem& item, const Shader& shader, bool bindTextures)

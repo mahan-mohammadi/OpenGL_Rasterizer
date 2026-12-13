@@ -138,6 +138,12 @@ void Mesh::draw(const Shader& shader, bool bindTextures) const
             shader.setFloat("uOpacity", material->opacity);
             shader.setVec3("uRimColor", material->rimColor);
             shader.setFloat("uRimStrength", material->rimStrength);
+            shader.setFloat("uTransmission", material->transmission);
+            shader.setFloat("uIOR", material->ior);
+            shader.setFloat("uThickness", material->thickness);
+            shader.setVec3("uAttenuationColor", material->attenuationColor);
+            shader.setFloat("uAttenuationDistance", material->attenuationDistance);
+            shader.setFloat("uDispersion", material->dispersion);
         }
 
         // Texture unit layout:

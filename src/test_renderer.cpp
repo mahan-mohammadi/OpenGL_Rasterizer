@@ -386,6 +386,7 @@ int main()
             renderer.render(stylizedShowcase, camera, config, width, height);
             require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
                     "Stylized showcase renders cleanly");
+            require(renderer.lastStats().transmissionCopies == 0, "Legacy scene skips transmission capture");
             std::cout << "[PASS] 7. Realistic & Stylized showcase scenes verified\n";
 
             for (bool neon : {false, true})
@@ -435,6 +436,68 @@ int main()
                 cfg.shadowLightAngle = 0.0f;
                 require(!cfg.validate(), "Invalid PCSS angle rejected");
                 std::cout << "[PASS] Ancient temple and optional directional PCSS\n";
+            }
+
+            {
+                Scene optics;
+                optics.loadOpticsLab();
+                camera.lookAt(optics.suggestedCameraPosition(), optics.suggestedCameraTarget());
+                auto cfg = RenderConfig::realisticPreset();
+                cfg.enableBloom = false;
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.lastStats().transmissionCopies == 1 && renderer.lastStats().transparentItems == 4,
+                        "Optics scene captures opaque HDR once for four glass objects");
+                const auto glass = readFramebufferRGB(width, height);
+                cfg.enableTransmission = false;
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.lastStats().transmissionCopies == 0, "Disabled transmission skips capture");
+                require(meanAbsDiff(glass, readFramebufferRGB(width, height)) > 0.1, "Glass differs from alpha fallback");
+                cfg.enableTransmission = true;
+                renderer.render(optics, camera, cfg, width / 2, height / 2);
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.validatePipeline(cfg) && glGetError() == GL_NO_ERROR, "Transmission survives resize");
+                cfg.applyStylePreset(ShadingMode::Toon);
+                renderer.render(optics, camera, cfg, width, height);
+                require(cfg.enableTransmission && renderer.lastStats().transmissionCopies == 0, "Toon skips transmission capture");
+                std::cout << "[PASS] Optics lab transmission, fallback and resize\n";
+            }
+
+            {
+                Scene reflection;
+                reflection.loadReflectionLab();
+                camera.lookAt(reflection.suggestedCameraPosition(), reflection.suggestedCameraTarget());
+                auto cfg = RenderConfig::realisticPreset();
+                cfg.enableBloom = false;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().ssrCopies == 0 && renderer.lastStats().ssrDraws == 0,
+                        "SSR disabled skips all extra work");
+                const auto baseline = readFramebufferRGB(width, height);
+                cfg.enableSSR = true;
+                cfg.ssrSteps = 32;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().ssrCopies == 1 && renderer.lastStats().ssrDraws > 0 &&
+                        renderer.lastStats().transmissionCopies == 0 && glGetError() == GL_NO_ERROR,
+                        "SSR captures once and re-shades glossy opaque items");
+                require(meanAbsDiff(baseline, readFramebufferRGB(width, height)) > 0.1,
+                        "SSR changes reflected scene radiance");
+                renderer.render(reflection, camera, cfg, width / 2, height / 2);
+                renderer.render(reflection, camera, cfg, width, height);
+                require(glGetError() == GL_NO_ERROR && renderer.validatePipeline(cfg), "SSR survives resize");
+                Scene optics;
+                optics.loadOpticsLab();
+                camera.lookAt(optics.suggestedCameraPosition(), optics.suggestedCameraTarget());
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.lastStats().ssrCopies == 1 && renderer.lastStats().transmissionCopies == 1 &&
+                        glGetError() == GL_NO_ERROR, "SSR and transmission capture in the correct order");
+                cfg.applyStylePreset(ShadingMode::Toon);
+                renderer.render(optics, camera, cfg, width, height);
+                require(cfg.enableSSR && cfg.ssrSteps == 32 && renderer.lastStats().ssrCopies == 0,
+                        "Toon skips SSR and preserves settings");
+                cfg.ssrSteps = 0;
+                require(!cfg.validate(), "Invalid SSR step count rejected");
+                cfg.sanitize();
+                require(cfg.ssrSteps == 8, "SSR step count clamped");
+                std::cout << "[PASS] SSR reflection lab, resize, transmission and style compatibility\n";
             }
 
             // 8. Transparency back-to-front sorting + point-light shadow cubemaps + CSM

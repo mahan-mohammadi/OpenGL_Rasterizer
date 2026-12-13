@@ -25,6 +25,9 @@ struct RenderStats
     double shadowPassMs = 0.0;
     double scenePassMs = 0.0;
     double postPassMs = 0.0;
+    std::size_t transmissionCopies = 0;
+    std::size_t ssrCopies = 0;
+    std::size_t ssrDraws = 0;
     double totalCpuRenderMs = 0.0;
     double cpuFrameMs = 0.0;
     double gpuFrameMs = 0.0;
@@ -104,7 +107,8 @@ private:
         const std::array<glm::mat4, ShadowMap::kCascadeCount>& cascadeMatrices,
         const std::array<float, ShadowMap::kCascadeCount>& cascadeSplits,
         const RenderConfig& config,
-        bool transparentPass
+        bool transparentPass,
+        bool reflectionPass = false
     );
 
     void renderOutlinePass(
@@ -119,6 +123,7 @@ private:
         const RenderConfig& config
     ) const;
 
+    void captureOpticalBackground();
     static void applyMaterial(const Shader& shader, const MaterialParams& mat);
     static void drawItem(const RenderItem& item, const Shader& shader, bool bindTextures);
 
@@ -136,6 +141,9 @@ private:
     IBL m_ibl;
     SSAO m_ssao;
     bool m_ssaoActive = false;
+    bool m_transmissionActive = false;
+    ScopedTexture m_transmissionColor, m_transmissionDepth;
+    int m_transmissionWidth = 0, m_transmissionHeight = 0;
 
     ScopedQuery m_gpuQueries[3];
     std::size_t m_queryWriteIndex = 0;
@@ -162,6 +170,7 @@ private:
     std::vector<std::size_t> m_visibleIndices;
     std::vector<std::size_t> m_opaqueIndices;
     std::vector<std::size_t> m_transparentIndices;
+    std::vector<std::size_t> m_reflectionIndices;
     std::vector<std::size_t> m_shadowIndices;
     std::vector<std::vector<std::size_t>> m_cullBuckets;
     std::vector<std::pair<float, std::size_t>> m_sortScratch;

@@ -765,6 +765,95 @@ void Scene::loadGallery(bool neon)
     markShadowsDirty();
 }
 
+void Scene::loadReflectionLab()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr = mesh.get(); m_ownedMeshes.push_back(std::move(mesh)); return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat, float radius, bool shadow = true) {
+        RenderItem item; item.mesh = mesh; item.basePosition = pos; item.material = mat;
+        item.localBounds = {glm::vec3(0), radius}; item.castsShadow = shadow;
+        updateItemTransform(item, 0.0f); m_items.push_back(item);
+    };
+    MaterialParams floor; floor.albedo = {0.52f, 0.59f, 0.65f}; floor.metallic = 0.85f;
+    const auto* tile = own(Geometry::createPlane(4, 16));
+    for (int i = 0; i < 3; ++i) {
+        floor.roughness = 0.06f + i * 0.23f;
+        add(tile, {(i - 1) * 4.0f, 0, -2}, floor, 8.3f, false);
+    }
+    MaterialParams wall; wall.albedo = {0.035f, 0.045f, 0.06f}; wall.metallic = 0; wall.roughness = 0.85f;
+    add(own(Geometry::createSmoothBox({6, 2.5f, 0.15f})), {0, 2.5f, -5}, wall, 6.6f);
+    const auto* column = own(Geometry::createSmoothBox({0.36f, 1.45f, 0.36f}));
+    const auto* sphere = own(Geometry::createSphere(0.7f, 32, 48));
+    MaterialParams chrome; chrome.albedo = {0.92f,0.93f,0.97f}; chrome.metallic = 1; chrome.roughness = 0.12f;
+    for (int i = 0; i < 3; ++i) {
+        MaterialParams glow = wall;
+        glow.albedo = i == 0 ? glm::vec3(0.04f, 0.65f, 1.0f) :
+                      (i == 1 ? glm::vec3(1.0f, 0.22f, 0.04f) : glm::vec3(0.7f, 0.07f, 1.0f));
+        glow.emissive = glow.albedo * 4.0f;
+        add(column, {(i - 1) * 4.0f, 1.45f, -2.4f}, glow, 1.6f, false);
+        add(sphere, {(i - 1) * 4.0f + 0.8f, 0.72f, -0.5f}, chrome, 0.7f);
+    }
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.4f,-1,-0.5f));
+    m_directionalLight.intensity = 0.65f;
+    m_pointLights = {{{-4,3,1},{0.2f,0.7f,1},18,false}, {{4,3,1},{1,0.45f,0.2f},18,false}};
+    m_suggestedCameraPos = {0,4.0f,10.0f};
+    m_suggestedCameraTarget = {0,1.1f,-1.5f};
+    m_suggestedFarPlane = 80;
+    markShadowsDirty();
+}
+
+void Scene::loadOpticsLab()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr = mesh.get();
+        m_ownedMeshes.push_back(std::move(mesh));
+        return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat,
+                   float radius, bool shadow = true) {
+        RenderItem item;
+        item.mesh = mesh; item.basePosition = pos; item.material = mat;
+        item.localBounds = {glm::vec3(0), radius}; item.castsShadow = shadow;
+        updateItemTransform(item, 0.0f); m_items.push_back(item);
+    };
+    MaterialParams stone; stone.albedo = {0.055f, 0.07f, 0.09f};
+    stone.metallic = 0.1f; stone.roughness = 0.45f;
+    MaterialParams white; white.albedo = {0.7f, 0.76f, 0.8f}; white.metallic = 0;
+    MaterialParams cyan = white; cyan.albedo = {0.03f,0.65f,0.9f}; cyan.emissive = cyan.albedo * 2.0f;
+    MaterialParams amber = white; amber.albedo = {0.95f,0.37f,0.05f}; amber.emissive = amber.albedo * 2.0f;
+    const auto* floor = own(Geometry::createPlane(20, 20));
+    const auto* wall = own(Geometry::createSmoothBox({6, 2.2f, 0.15f}));
+    const auto* stripe = own(Geometry::createSmoothBox({0.065f, 1.7f, 0.04f}));
+    const auto* pedestal = own(Geometry::createCylinder(0.83f, 0.8f, 48));
+    const auto* sphere = own(Geometry::createSphere(0.84f, 48, 72));
+    add(floor, {0,0,-2}, stone, 15, false);
+    add(wall, {0,2.2f,-2.8f}, stone, 6.5f);
+    for (int i = 0; i < 29; ++i)
+        add(stripe, {-5.6f + 0.4f*i, 2.0f, -2.58f}, i % 4 == 0 ? cyan : (i % 4 == 2 ? amber : white), 1.8f, false);
+    for (int i = 0; i < 4; ++i)
+    {
+        const float x = (i - 1.5f) * 2.3f;
+        add(pedestal, {x,0.4f,0}, stone, 1.0f);
+        MaterialParams glass;
+        glass.albedo = glm::vec3(1); glass.metallic = 0; glass.roughness = 0.04f;
+        glass.transmission = 1; glass.ior = 1.5f; glass.thickness = 1.15f;
+        if (i == 1) { glass.attenuationColor = {0.08f,0.75f,0.38f}; glass.attenuationDistance = 1.4f; }
+        if (i == 2) glass.roughness = 0.55f;
+        if (i == 3) { glass.ior = 1.65f; glass.dispersion = 0.12f; }
+        add(sphere, {x,1.66f,0}, glass, 0.84f, false);
+    }
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.4f,-1,-0.6f));
+    m_directionalLight.intensity = 0.75f;
+    m_pointLights = {{{-4,4,4},{0.6f,0.8f,1},25,false}, {{4,4,3},{1,0.75f,0.45f},25,false}};
+    m_suggestedCameraPos = {0,2.6f,10.8f};
+    m_suggestedCameraTarget = {0,1.6f,0};
+    m_suggestedFarPlane = 80;
+    markShadowsDirty();
+}
+
 void Scene::loadCrystalCavern()
 {
     clear();
