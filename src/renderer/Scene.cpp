@@ -177,6 +177,7 @@ void DirectionalLight::computeCascades(
 
 void Scene::clear()
 {
+    m_reflectionProbe.reset();
     m_items.clear();
     m_pointLights.clear();
     m_ownedMeshes.clear();
@@ -795,10 +796,12 @@ void Scene::loadReflectionLab()
         glow.emissive = glow.albedo * 4.0f;
         add(column, {(i - 1) * 4.0f, 1.45f, -2.4f}, glow, 1.6f, false);
         add(sphere, {(i - 1) * 4.0f + 0.8f, 0.72f, -0.5f}, chrome, 0.7f);
+        m_items.back().excludeFromProbe = true;
     }
     m_directionalLight.direction = glm::normalize(glm::vec3(-0.4f,-1,-0.5f));
     m_directionalLight.intensity = 0.65f;
     m_pointLights = {{{-4,3,1},{0.2f,0.7f,1},18,false}, {{4,3,1},{1,0.45f,0.2f},18,false}};
+    setReflectionProbe(ReflectionProbe{});
     m_suggestedCameraPos = {0,4.0f,10.0f};
     m_suggestedCameraTarget = {0,1.1f,-1.5f};
     m_suggestedFarPlane = 80;
@@ -1189,6 +1192,7 @@ const DirectionalLight& Scene::directionalLight() const
 void Scene::addPointLight(const PointLight& light)
 {
     m_pointLights.push_back(light);
+    markShadowsDirty();
 }
 
 const std::vector<PointLight>& Scene::pointLights() const
@@ -1201,13 +1205,24 @@ void Scene::addRenderItem(const RenderItem& item)
     RenderItem copy = item;
     copy.normalMatrix = glm::mat3(glm::transpose(glm::inverse(copy.transform)));
     m_items.push_back(copy);
-    if (copy.castsShadow)
-        markShadowsDirty();
+    markShadowsDirty(); // also invalidate static reflection captures
 }
 
 const std::vector<RenderItem>& Scene::items() const
 {
     return m_items;
+}
+
+void Scene::setReflectionProbe(const ReflectionProbe& probe)
+{
+    // Reject invalid or degenerate volumes; center must lie strictly inside.
+    if (glm::all(glm::lessThan(probe.boxMin, probe.center)) &&
+        glm::all(glm::lessThan(probe.center, probe.boxMax)) &&
+        probe.blendDistance > 0.0f)
+        m_reflectionProbe = probe;
+    else
+        m_reflectionProbe.reset();
+    markShadowsDirty();
 }
 
 void Scene::markShadowsDirty()

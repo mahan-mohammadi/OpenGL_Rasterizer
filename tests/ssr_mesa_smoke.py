@@ -27,7 +27,7 @@ bt(0x0DE1,ids[2]); tex(0x0DE1,0,0x81A6,64,64,0,0x1902,0x1405,None); copy(0x0DE1,
 print('HDR color copy, mip generation, packed depth-stencil to depth texture copy: PASS')
 # Exercise the exact SSR function in a synthetic view-space scene: a red
 # opaque plane at eye depth 5, a green IBL fallback and a ray from depth 2.
-frag=(root/'scene.frag').read_text(); body=frag[frag.index('float ssrLinearDepth('):frag.index('vec3 evalIBL(')]
+frag=(root/'scene.frag').read_text(); body=frag[frag.index('float ssrLinearDepth('):frag.index('vec3 localReflection(')]
 vs='''#version 330 core
 void main(){ vec2 p=vec2((gl_VertexID==1)?3.0:-1.0,(gl_VertexID==2)?3.0:-1.0);gl_Position=vec4(p,0,1); }'''
 fs='''#version 330 core
@@ -133,3 +133,47 @@ u3(loc(planar,b'vWorldPos'),2,0,0);draw(4,0,3);assert sample(32,32)[1]>230
 ui(loc(planar,b'uUsePlanar'),0);u3(loc(planar,b'vWorldPos'),0,-.45,0);draw(4,0,3);assert sample(32,32)[1]>230
 assert err()==0
 print('Planar projective sampling, out-of-bounds and disabled fallbacks: PASS')
+
+# Probe sampling: six distinct HDR face colors. An off-center surface ray
+# must select +Z after box correction, rather than the uncorrected +X face.
+probe_body=frag[frag.index('vec3 localReflection('):frag.index('vec3 evalIBL(')]
+probe=program(vs,'''#version 330 core
+out vec4 FragColor;
+uniform samplerCube uPointShadowMap3;
+uniform int uUseProbe;
+uniform vec3 uProbeCenter,uProbeMin,uProbeMax,testPosition,testDirection;
+uniform float uProbeBlend,testRoughness;
+const float MAX_REFLECTION_LOD=4.0;
+'''+probe_body+'''
+void main(){FragColor=vec4(localReflection(testPosition,testDirection,testRoughness,vec3(0,1,0)),1);}
+''')
+cube=U();gentex(1,C.byref(cube));at(0x84C0);bt(0x8513,cube.value)
+colors=[(1,0,0,1),(1,1,0,1),(0,1,1,1),(1,0,1,1),(0,0,1,1),(.2,.2,.2,1)]
+for face,color in enumerate(colors):
+ data=(F*(16*16*4))(*(color*256));tex(0x8515+face,0,0x881A,16,16,0,0x1908,0x1406,data)
+for axis in (0x2802,0x2803,0x8072):tp(0x8513,axis,0x812F)
+tp(0x8513,0x2801,0x2703);tp(0x8513,0x2800,0x2601);mip(0x8513)
+use(probe);ui(loc(probe,b'uPointShadowMap3'),0);ui(loc(probe,b'uUseProbe'),1)
+u3(loc(probe,b'uProbeCenter'),1.5,0,0);u3(loc(probe,b'uProbeMin'),-2,-2,-2);u3(loc(probe,b'uProbeMax'),2,2,2)
+u3(loc(probe,b'testPosition'),0,0,1.5);u3(loc(probe,b'testDirection'),1,0,0);uf(loc(probe,b'uProbeBlend'),.5);uf(loc(probe,b'testRoughness'),0)
+draw(4,0,3);px=sample(32,32);assert px[2]>230 and px[0]<25,px
+u3(loc(probe,b'testPosition'),0,0,2.1);draw(4,0,3);assert sample(32,32)[1]>230
+u3(loc(probe,b'testPosition'),0,0,1.75);draw(4,0,3);px=sample(32,32);assert 100<px[1]<155 and 100<px[2]<155,px
+ui(loc(probe,b'uUseProbe'),0);u3(loc(probe,b'testPosition'),0,0,1.5);draw(4,0,3);assert sample(32,32)[1]>230
+assert err()==0
+print('Probe box projection, boundary blend and disabled/outside fallback: PASS')
+# Exercise the exact GGX filter shader, using a constant HDR environment.
+filter_vs='''#version 330 core
+out vec3 vWorldPos;
+void main(){vec2 p=vec2(gl_VertexID==1?3.0:-1.0,gl_VertexID==2?3.0:-1.0);gl_Position=vec4(p,0,1);vWorldPos=vec3(1,0,0);}
+'''
+filter_program=program(filter_vs,(root/'prefilter_env.frag').read_text())
+for face in range(6):
+ data=(F*(16*16*4))(*([2.0,.5,.25,1.0]*256));tex(0x8515+face,0,0x881A,16,16,0,0x1908,0x1406,data)
+mip(0x8513);use(filter_program);ui(loc(filter_program,b'uEnvironmentMap'),0);ui(loc(filter_program,b'uProbeFilter'),1);uf(loc(filter_program,b'uResolution'),16)
+bindfb(0x8D40,fb.value);vp(0,0,64,64)
+for rough in (0,.25,.5,.75,1):
+ uf(loc(filter_program,b'uRoughness'),rough);draw(4,0,3);pixel=(F*4)();rp(32,32,1,1,0x1908,0x1406,pixel)
+ assert all(abs(pixel[i]-v)<.02 for i,v in enumerate((2,.5,.25,1))),list(pixel)
+assert err()==0
+print('GGX probe filtering preserves constant HDR radiance at all five roughness levels: PASS')

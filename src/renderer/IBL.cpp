@@ -456,6 +456,54 @@ void IBL::bakeIBLMaps(int viewportWidth, int viewportHeight)
     glViewport(0, 0, viewportWidth, viewportHeight);
 }
 
+bool IBL::prefilterProbe(GLuint source, GLuint target, int size) const
+{
+    if (!source || !target || source == target || size < 16) return false;
+    Shader filter(m_shaderDir + "cubemap.vert", m_shaderDir + "prefilter_env.frag");
+    ScopedFramebuffer fbo;
+    glGenFramebuffers(1, fbo.ptr());
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, target);
+    for (int mip = 0; mip < int(PREFILTER_MIP_LEVELS); ++mip)
+        for (int face = 0; face < 6; ++face)
+            glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, mip, GL_RGBA16F,
+                         size >> mip, size >> mip, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAX_LEVEL, PREFILTER_MIP_LEVELS - 1);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, source);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo.get());
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE); glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST);
+    filter.use();
+    filter.setInt("uEnvironmentMap", 0); filter.setInt("uProbeFilter", 1);
+    filter.setFloat("uResolution", float(size));
+    filter.setMat4("uProjection", glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 10.0f));
+    const auto views = captureViews();
+    glBindVertexArray(m_cubeVAO);
+    bool ok = true;
+    for (int mip = 0; mip < int(PREFILTER_MIP_LEVELS) && ok; ++mip) {
+        glViewport(0, 0, size >> mip, size >> mip);
+        filter.setFloat("uRoughness", float(mip) / float(PREFILTER_MIP_LEVELS - 1));
+        for (int face = 0; face < 6; ++face) {
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, target, mip);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { ok = false; break; }
+            filter.setMat4("uView", views[face]);
+            glClear(GL_COLOR_BUFFER_BIT);
+            glDrawArrays(GL_TRIANGLES, 0, 36);
+        }
+    }
+    glBindVertexArray(0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE); glCullFace(GL_BACK);
+    return ok;
+}
+
 void IBL::bind(const Shader& sceneShader) const
 {
     sceneShader.setInt("uIrradianceMap", 5);

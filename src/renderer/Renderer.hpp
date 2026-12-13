@@ -28,6 +28,9 @@ struct RenderStats
     std::size_t transmissionCopies = 0;
     std::size_t ssrCopies = 0;
     std::size_t ssrDraws = 0;
+    std::size_t probeFaces = 0;
+    std::size_t probeDraws = 0;
+    bool probeActive = false;
     std::size_t planarCaptures = 0;
     std::size_t planarDraws = 0;
     double totalCpuRenderMs = 0.0;
@@ -125,6 +128,7 @@ private:
         const RenderConfig& config
     ) const;
 
+    void captureProbe(const Scene& scene, const RenderConfig& config, int width, int height);
     void capturePlanar(const Scene& scene, const glm::mat4& view,
         const glm::mat4& projection, const RenderConfig& config, int width, int height);
     void captureOpticalBackground();
@@ -146,6 +150,14 @@ private:
     SSAO m_ssao;
     bool m_ssaoActive = false;
     bool m_transmissionActive = false;
+    bool m_probeActive = false, m_probeCapturing = false, m_probeValid = false;
+    ScopedTexture m_probeRaw, m_probeFiltered;
+    const Scene* m_probeScene = nullptr;
+    std::uint64_t m_probeVersion = 0;
+    int m_probeSize = 0;
+    float m_probeIntensity = -1.0f;
+    ReflectionProbe m_probe;
+    std::vector<std::size_t> m_probeIndices;
     bool m_planarActive = false, m_planarCapturing = false;
     ScopedFramebuffer m_planarFbo;
     ScopedTexture m_planarColor;

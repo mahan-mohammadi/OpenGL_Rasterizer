@@ -30,6 +30,8 @@ struct RenderConfig
     bool enableTransmission = true; // only affects explicitly transmissive materials
     bool enableSSR = false; // optional second opaque shading pass
     int ssrSteps = 32;
+    bool enableProbes = false; // cached local specular reflection
+    int probeSize = 128;
     bool enablePlanar = false;
     int planarPercent = 100; // capture resolution relative to main framebuffer
     bool enableFXAA = false;
@@ -90,6 +92,8 @@ struct RenderConfig
         const bool transmission = enableTransmission;
         const bool ssr = enableSSR;
         const int steps = ssrSteps;
+        const bool probes = enableProbes;
+        const int probeRes = probeSize;
         const bool planar = enablePlanar;
         const int planarRes = planarPercent;
         const bool fxaa = enableFXAA;
@@ -106,6 +110,8 @@ struct RenderConfig
         enableTransmission = transmission;
         enableSSR = ssr;
         ssrSteps = steps;
+        enableProbes = probes;
+        probeSize = probeRes;
         enablePlanar = planar;
         planarPercent = planarRes;
         enableFXAA = fxaa;
@@ -120,7 +126,7 @@ struct RenderConfig
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (planarPercent < 25 || planarPercent > 100 || ssrSteps < 8 || ssrSteps > 64 || !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if ((probeSize != 64 && probeSize != 128 && probeSize != 256) || planarPercent < 25 || planarPercent > 100 || ssrSteps < 8 || ssrSteps > 64 || !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -133,6 +139,7 @@ struct RenderConfig
     void sanitize()
     {
         ssrSteps = std::clamp(ssrSteps, 8, 64);
+        probeSize = probeSize <= 64 ? 64 : (probeSize <= 128 ? 128 : 256);
         planarPercent = std::clamp(planarPercent, 25, 100);
         shadowLightAngle = (shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ? shadowLightAngle : 2.0f;
         bloomLevels = std::clamp(bloomLevels, 1, 6);

@@ -49,6 +49,9 @@ uniform mat4 uTransmissionVP;
 uniform mat4 uView, uProjection;
 uniform int uUseSSR, uSSRSteps;
 uniform int uUsePlanar;
+uniform int uUseProbe, uProbeCapture;
+uniform vec3 uProbeCenter, uProbeMin, uProbeMax;
+uniform float uProbeBlend;
 uniform mat4 uPlanarVP;
 uniform float uPlanarMaxLod;
 uniform vec3 uRimColor;
@@ -493,6 +496,25 @@ vec3 screenReflection(vec3 N, vec3 R, float roughness, vec3 fallback)
     return fallback;
 }
 
+// Local probe occupies the unused fourth point-shadow cubemap sampler.
+// Intersect the ray with the box from the shaded position, then re-center
+// the lookup at the capture origin. Edge distance feathers to global IBL.
+vec3 localReflection(vec3 position, vec3 ray, float roughness, vec3 fallback)
+{
+    if (uUseProbe == 0) return fallback;
+    vec3 edge = min(position - uProbeMin, uProbeMax - position);
+    float distanceToEdge = min(edge.x, min(edge.y, edge.z));
+    if (distanceToEdge <= 0.0) return fallback;
+    vec3 safeRay = vec3(ray.x >= 0.0 ? max(ray.x, 1e-5) : min(ray.x, -1e-5),
+                        ray.y >= 0.0 ? max(ray.y, 1e-5) : min(ray.y, -1e-5),
+                        ray.z >= 0.0 ? max(ray.z, 1e-5) : min(ray.z, -1e-5));
+    vec3 farT = max((uProbeMin - position) / safeRay, (uProbeMax - position) / safeRay);
+    float t = min(farT.x, min(farT.y, farT.z));
+    vec3 direction = position + ray * t - uProbeCenter;
+    vec3 local = textureLod(uPointShadowMap3, direction, roughness * MAX_REFLECTION_LOD).rgb;
+    return mix(fallback, local, smoothstep(0.0, max(uProbeBlend, 1e-4), distanceToEdge));
+}
+
 vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float ao, float screenAO, vec3 F0, float transmission)
 {
     vec3 irradiance = texture(uIrradianceMap, N).rgb;
@@ -510,7 +532,7 @@ vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float
     vec3 R = reflect(-V, N);
     vec3 prefilteredColor = textureLod(uPrefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb;
     vec2 brdf = texture(uBrdfLUT, vec2(NdotV, roughness)).rg;
-    vec3 fallback = prefilteredColor * uIBLIntensity;
+    vec3 fallback = localReflection(vWorldPos, R, roughness, prefilteredColor * uIBLIntensity);
     vec3 reflected = uUsePlanar != 0 ? planarReflection(fallback, roughness) :
         screenReflection(N, R, roughness, fallback);
     vec3 specular = reflected * (F * brdf.x + brdf.y);
@@ -587,7 +609,7 @@ void main()
     vec3 Lo = vec3(0.0);
 
     vec3 dirL = normalize(-directionalLight.direction);
-    float dirShadow = calcDirectionalShadow(vWorldPos, geomN, dirL);
+    float dirShadow = uProbeCapture != 0 ? 0.0 : calcDirectionalShadow(vWorldPos, geomN, dirL);
     vec3 dirRadiance = directionalLight.color * directionalLight.intensity * (1.0 - dirShadow);
 
     if (uShadingMode == 0)

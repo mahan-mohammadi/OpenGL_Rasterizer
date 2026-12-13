@@ -62,6 +62,8 @@ namespace
         bool ssao = false;
         bool noTransmission = false;
         bool ssr = false;
+        bool probes = false;
+        int probeSize = 128;
         bool planar = false;
         int planarPercent = 100;
         bool fixedCamera = false;
@@ -175,6 +177,8 @@ namespace
             }
             else if (arg == "--fxaa") { options.fxaa = true; }
             else if (arg == "--ssr") { options.ssr = true; }
+            else if (arg == "--probes") { options.probes = true; }
+            else if (arg == "--probe-size" && i + 1 < argc) { options.probeSize = std::atoi(argv[++i]); }
             else if (arg == "--planar") { options.planar = true; }
             else if (arg == "--planar-percent" && i + 1 < argc) { options.planarPercent = std::clamp(std::atoi(argv[++i]), 25, 100); }
             else if (arg == "--fixed-camera") { options.fixedCamera = true; }
@@ -233,6 +237,9 @@ namespace
                   << " | HDR copies: " << stats.transmissionCopies
                   << " | SSR copies: " << stats.ssrCopies
                   << " | SSR draws: " << stats.ssrDraws
+                  << " | Probe active: " << stats.probeActive
+                  << " | Probe faces: " << stats.probeFaces
+                  << " | Probe draws: " << stats.probeDraws
                   << " | Planar captures: " << stats.planarCaptures
                   << " | Planar draws: " << stats.planarDraws
                   << " | Draws: " << stats.drawCalls
@@ -508,6 +515,8 @@ int main(int argc, char* argv[])
         renderConfig.enableSSAO = options.ssao;
         renderConfig.enableTransmission = !options.noTransmission;
         renderConfig.enableSSR = options.ssr;
+        renderConfig.enableProbes = options.probes;
+        renderConfig.probeSize = options.probeSize;
         renderConfig.enablePlanar = options.planar;
         renderConfig.planarPercent = options.planarPercent;
         renderConfig.ssrSteps = options.ssrSteps;

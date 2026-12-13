@@ -501,11 +501,34 @@ int main()
                 renderer.render(reflection, camera, cfg, width, height);
                 require(renderer.lastStats().planarCaptures == 1 && glGetError() == GL_NO_ERROR,
                         "Planar survives resize and resolution change");
+                cfg.enableSSR = false;
+                cfg.enablePlanar = false;
+                cfg.enableProbes = true;
+                cfg.probeSize = 64;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeActive && renderer.lastStats().probeFaces == 6 &&
+                        renderer.lastStats().probeDraws >= 36 && glGetError() == GL_NO_ERROR,
+                        "Local probe captures and filters all six faces");
+                require(meanAbsDiff(baseline, readFramebufferRGB(width, height)) > 0.1,
+                        "Local probe changes specular radiance");
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeActive && renderer.lastStats().probeFaces == 0 &&
+                        renderer.lastStats().probeDraws == 0, "Static probe reuses cached radiance");
+                reflection.markShadowsDirty();
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeFaces == 6, "Scene revision invalidates probe");
+                cfg.enablePlanar = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeActive && renderer.lastStats().planarCaptures == 1 &&
+                        renderer.lastStats().probeFaces == 0 && glGetError() == GL_NO_ERROR,
+                        "Planar and cached probe coexist");
+                cfg.enableSSR = true;
                 Scene optics;
                 optics.loadOpticsLab();
                 camera.lookAt(optics.suggestedCameraPosition(), optics.suggestedCameraTarget());
                 renderer.render(optics, camera, cfg, width, height);
-                require(renderer.lastStats().planarCaptures == 0, "No planar capture without visible receiver");
+                require(renderer.lastStats().planarCaptures == 0 && !renderer.lastStats().probeActive,
+                        "No planar or local probe capture without scene support");
                 require(renderer.lastStats().ssrCopies == 1 && renderer.lastStats().transmissionCopies == 1 &&
                         glGetError() == GL_NO_ERROR, "SSR and transmission capture in the correct order");
                 cfg.applyStylePreset(ShadingMode::Toon);

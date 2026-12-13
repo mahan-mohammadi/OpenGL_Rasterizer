@@ -247,6 +247,7 @@ void Renderer::render(
     }
     m_stats.drawCalls += m_stats.shadowItems;
 
+    if (m_lastScene != &scene) m_probeValid = false;
     m_lastScene = &scene;
     m_renderedShadowVersion = scene.shadowVersion();
 
@@ -328,6 +329,7 @@ void Renderer::render(
         m_ssao.evaluate(projection, safeConfig.ssaoRadius, safeConfig.ssaoStrength);
         m_stats.drawCalls += m_opaqueIndices.size() + 2;
     }
+    captureProbe(scene, safeConfig, viewportWidth, viewportHeight);
     capturePlanar(scene, view, projection, safeConfig, viewportWidth, viewportHeight);
     m_postProcessor.beginScenePass();
 
@@ -655,6 +657,89 @@ void Renderer::captureOpticalBackground()
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+void Renderer::captureProbe(const Scene& scene, const RenderConfig& config, int width, int height)
+{
+    m_probeActive = false;
+    // A GLSL 3.3 fragment stage guarantees only 16 texture units. Share the
+    // fourth point shadow cubemap slot only when that light has no shadow.
+    if (!config.enableProbes || config.enableWireframe || config.shadingMode != ShadingMode::PBR ||
+        config.debugView != DebugViewMode::None || !scene.reflectionProbe() ||
+        (scene.pointLights().size() >= 4 && scene.pointLights()[3].castsShadow)) return;
+    const int size = config.probeSize;
+    if (m_probeValid && m_probeScene == &scene && m_probeVersion == scene.shadowVersion() &&
+        m_probeSize == size && m_probeIntensity == config.iblIntensity) {
+        m_stats.probeActive = m_probeActive = true;
+        return;
+    }
+    m_probeValid = false;
+    m_probe = *scene.reflectionProbe();
+    if (!m_probeRaw) glGenTextures(1, m_probeRaw.ptr());
+    if (!m_probeFiltered) glGenTextures(1, m_probeFiltered.ptr());
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, m_probeRaw.get());
+    for (int face = 0; face < 6; ++face)
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA16F,
+                     size, size, 0, GL_RGBA, GL_FLOAT, nullptr);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+    ScopedFramebuffer fbo; ScopedRenderbuffer depth;
+    glGenFramebuffers(1, fbo.ptr()); glGenRenderbuffers(1, depth.ptr());
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo.get());
+    glBindRenderbuffer(GL_RENDERBUFFER, depth.get());
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, size, size);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth.get());
+    glBindRenderbuffer(GL_RENDERBUFFER, 0);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0);
+    const std::array<glm::vec3,6> dirs{{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}}};
+    const std::array<glm::vec3,6> ups{{{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}}};
+    const glm::mat4 proj = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, scene.suggestedFarPlane());
+    RenderConfig capture = config; capture.enableOutlines = false;
+    m_probeCapturing = true;
+    m_planarActive = false; // previous frame's planar texture must not enter the capture
+    glViewport(0,0,size,size);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
+    glEnable(GL_CULL_FACE); glCullFace(GL_BACK); glFrontFace(GL_CCW);
+    glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST);
+    bool ok = true;
+    for (int face=0; face<6; ++face) {
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+            GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, m_probeRaw.get(), 0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { ok = false; break; }
+        const glm::mat4 v = glm::lookAt(m_probe.center, m_probe.center + dirs[face], ups[face]);
+        prepareCulledIndices(scene, Frustum::fromViewProjection(proj*v), false, m_probeIndices);
+        const auto& items = scene.items();
+        m_probeIndices.erase(std::remove_if(m_probeIndices.begin(), m_probeIndices.end(), [&](std::size_t i) {
+            const auto& item = items[i];
+            return !item.isStatic || item.excludeFromProbe || item.material.isTransparent();
+        }), m_probeIndices.end());
+        glClearColor(0,0,0,1); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        renderGeometryPass(scene, m_probeIndices, v, proj, m_cachedCascadeMatrices, m_cachedCascadeSplits, capture, false);
+        // Include environment even when the main skybox is hidden: it is radiance, not UI.
+        m_ibl.renderSkybox(v, proj, config.iblIntensity);
+        ++m_stats.probeFaces;
+        m_stats.probeDraws += m_probeIndices.size() + 1;
+    }
+    m_probeCapturing = false;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (ok) {
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_CUBE_MAP, m_probeRaw.get());
+        glGenerateMipmap(GL_TEXTURE_CUBE_MAP); glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+        ok = m_ibl.prefilterProbe(m_probeRaw.get(), m_probeFiltered.get(), size);
+        if (ok) m_stats.probeDraws += 30;
+    }
+    glViewport(0,0,width,height);
+    m_stats.drawCalls += m_stats.probeDraws;
+    if (ok) {
+        m_probeScene = &scene; m_probeVersion = scene.shadowVersion();
+        m_probeSize = size; m_probeIntensity = config.iblIntensity;
+        m_probeValid = m_probeActive = m_stats.probeActive = true;
+    }
+}
+
 void Renderer::capturePlanar(const Scene& scene, const glm::mat4& view,
     const glm::mat4& projection, const RenderConfig& config, int width, int height)
 {
@@ -793,6 +878,17 @@ void Renderer::renderGeometryPass(
     }
 
     m_ibl.bind(m_sceneShader);
+    const bool useProbe = m_probeActive && !m_probeCapturing;
+    m_sceneShader.setInt("uUseProbe", useProbe ? 1 : 0);
+    m_sceneShader.setInt("uProbeCapture", m_probeCapturing ? 1 : 0);
+    if (useProbe) {
+        m_sceneShader.setVec3("uProbeCenter", m_probe.center);
+        m_sceneShader.setVec3("uProbeMin", m_probe.boxMin);
+        m_sceneShader.setVec3("uProbeMax", m_probe.boxMax);
+        m_sceneShader.setFloat("uProbeBlend", m_probe.blendDistance);
+        glActiveTexture(GL_TEXTURE12);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, m_probeFiltered.get());
+    }
     m_sceneShader.setInt("uTransmissionColor", 14);
     m_sceneShader.setInt("uTransmissionDepth", 15);
     m_sceneShader.setInt("uUseTransmission", transparentPass && m_transmissionActive ? 1 : 0);
@@ -809,7 +905,7 @@ void Renderer::renderGeometryPass(
     glActiveTexture(GL_TEXTURE15);
     glBindTexture(GL_TEXTURE_2D, (reflectionPass || (transparentPass && m_transmissionActive)) ? m_transmissionDepth.get() : 0);
     m_sceneShader.setInt("uScreenAO", 13);
-    m_sceneShader.setInt("uUseScreenAO", m_ssaoActive && !transparentPass && !m_planarCapturing ? 1 : 0);
+    m_sceneShader.setInt("uUseScreenAO", m_ssaoActive && !transparentPass && !m_planarCapturing && !m_probeCapturing ? 1 : 0);
     m_sceneShader.setFloat("uViewportWidth", float(m_postProcessor.width()));
     m_sceneShader.setFloat("uViewportHeight", float(m_postProcessor.height()));
     glActiveTexture(GL_TEXTURE13);

@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,14 @@ struct PointLight
     bool castsShadow = false;
 };
 
+struct ReflectionProbe
+{
+    glm::vec3 center{0.0f, 1.5f, -1.0f};
+    glm::vec3 boxMin{-6.0f, -0.1f, -5.0f};
+    glm::vec3 boxMax{6.0f, 5.0f, 6.0f};
+    float blendDistance = 1.0f;
+};
+
 struct RenderItem
 {
     const Mesh* mesh = nullptr;
@@ -61,6 +70,7 @@ struct RenderItem
     BoundingSphere worldBounds{glm::vec3(0.0f), 0.8660254f};
     bool castsShadow = true;
     bool isStatic = true;
+    bool excludeFromProbe = false; // avoid capturing the reflective receiver itself
 
     // Simple built-in animation parameters for non-static items.
     glm::vec3 basePosition{0.0f};
@@ -100,6 +110,8 @@ public:
     void addRenderItem(const RenderItem& item);
     const std::vector<RenderItem>& items() const;
 
+    void setReflectionProbe(const ReflectionProbe& probe);
+    const std::optional<ReflectionProbe>& reflectionProbe() const { return m_reflectionProbe; }
     void markShadowsDirty();
     std::uint64_t shadowVersion() const;
 
@@ -110,6 +122,7 @@ public:
 private:
     void addDefaultPointLights(const glm::vec3& center, float scale);
 
+    std::optional<ReflectionProbe> m_reflectionProbe;
     DirectionalLight m_directionalLight{};
     std::vector<PointLight> m_pointLights;
     std::vector<std::unique_ptr<Mesh>> m_ownedMeshes;

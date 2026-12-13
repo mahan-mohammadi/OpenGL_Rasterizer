@@ -132,6 +132,8 @@ Other tested environments: [Empty Warehouse 01](https://polyhaven.com/a/empty_wa
 | `--fxaa` | Enable FXAA |
 | `--ssr` | Enable screen-space reflections (off by default) |
 | `--ssr-steps N` | Ray-march samples (8–64, default 32); requires `--ssr` |
+| `--probes` | Enable a cached local HDR reflection probe in scenes with a probe definition |
+| `--probe-size N` | Cubemap face size (64, 128, 256; default 128) |
 | `--planar` | Enable horizontal planar reflection capture on marked floor panels |
 | `--planar-percent N` | Planar capture resolution (25–100%, default 100) |
 | `--ssao` | Enable SSAO |
@@ -348,6 +350,42 @@ reduce capture resolution to trade quality for GPU cost. Planar capture and
 projection/clipping were tested in synthetic Mesa GL 3.3 tests; full C++ and
 real-scene validation are pending. Telemetry reports `Planar captures` and
 `Planar draws`. With planar disabled the existing path is retained.
+
+### M10.2.4 — Cached local reflection probes
+
+The Reflection Lab defines one static, axis-aligned probe volume. Six 90-degree
+HDR views capture opaque static geometry and the environment. Receiver spheres
+are excluded to prevent self-reflection; transparent and animated items are not
+captured. The cubemap is then convolved into five roughness levels using the
+existing GGX importance-sampling shader (128 samples for probe filtering, 512 for
+global IBL). Separate capture and filtered textures prevent read/write feedback.
+Box-projected lookup corrects for the offset between the shaded point and probe
+origin, with smooth blending into global IBL near the influence-volume boundary.
+Planar and SSR hits replace or blend over that local/global fallback; indirect
+diffuse lighting remains global. A scene revision, probe size or IBL intensity
+change invalidates the cache; ordinary camera movement does not. Directional
+shadows are omitted during probe baking to avoid view-dependent cascade artifacts.
+The fourth point-shadow sampler is reused only when its light does not cast a
+shadow, preserving the OpenGL 3.3 minimum of 16 fragment texture units; otherwise
+local probes fall back to global IBL. No multi-probe blending, per-object capture,
+dynamic receiver reflections, occlusion correction or disk baking yet.
+
+```bash
+./build/renderer --scene reflection --fixed-camera --probes --probe-size 128 --fxaa --stats
+./build/renderer --scene reflection --fixed-camera --planar --probes --fxaa --stats
+./build/renderer --scene reflection --fixed-camera --planar --probes --ssr --ssr-steps 16 --fxaa --stats
+```
+
+The first probe frame reports six `Probe faces` and capture/filter `Probe draws`.
+Subsequent static frames should report `Probe active: 1`, `Probe faces: 0`,
+`Probe draws: 0`. Run `python3 tests/ssr_mesa_smoke.py` for Mesa shader regressions;
+`test_renderer` includes capture, cache invalidation and planar coexistence checks.
+Shader tests passed on Mesa llvmpipe; C++ build and P530 visual validation pending.
+
+Design references: [Unity Reflection Probe](https://docs.unity3d.com/es/current/Manual/class-ReflectionProbe.html),
+[Filament specular IBL](https://google.github.io/filament/Filament.html),
+[three.js cubemap capture example](https://github.com/mrdoob/three.js/blob/dev/examples/webgl_materials_cubemap_render_to_mipmaps.html).
+
 
 Reported M10.2 Reflection Lab measurements on Mesa Intel HD Graphics P530,
 1153 × 1254, 300 frames per run (before M10.2.1):
