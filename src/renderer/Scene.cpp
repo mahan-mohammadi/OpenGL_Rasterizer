@@ -777,6 +777,7 @@ void Scene::loadReflectionLab()
         updateItemTransform(item, 0.0f); m_items.push_back(item);
     };
     MaterialParams floor; floor.albedo = {0.52f, 0.59f, 0.65f}; floor.metallic = 0.85f;
+    floor.planarReflection = true;
     const auto* tile = own(Geometry::createPlane(4, 16));
     for (int i = 0; i < 3; ++i) {
         floor.roughness = 0.06f + i * 0.23f;

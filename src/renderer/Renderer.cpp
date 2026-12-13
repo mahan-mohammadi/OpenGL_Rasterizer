@@ -328,6 +328,7 @@ void Renderer::render(
         m_ssao.evaluate(projection, safeConfig.ssaoRadius, safeConfig.ssaoStrength);
         m_stats.drawCalls += m_opaqueIndices.size() + 2;
     }
+    capturePlanar(scene, view, projection, safeConfig, viewportWidth, viewportHeight);
     m_postProcessor.beginScenePass();
 
     if (safeConfig.enableWireframe)
@@ -364,7 +365,8 @@ void Renderer::render(
         safeConfig.shadingMode == ShadingMode::PBR && safeConfig.debugView == DebugViewMode::None)
     {
         for (auto idx : m_opaqueIndices)
-            if (items[idx].material.roughness < 0.65f || items[idx].model)
+            if (!(m_planarActive && items[idx].material.planarReflection) &&
+                (items[idx].material.roughness < 0.65f || items[idx].model))
                 m_reflectionIndices.push_back(idx);
         if (!m_reflectionIndices.empty())
         {
@@ -653,6 +655,85 @@ void Renderer::captureOpticalBackground()
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+void Renderer::capturePlanar(const Scene& scene, const glm::mat4& view,
+    const glm::mat4& projection, const RenderConfig& config, int width, int height)
+{
+    m_planarActive = false;
+    if (!config.enablePlanar || config.enableWireframe || config.shadingMode != ShadingMode::PBR ||
+        config.debugView != DebugViewMode::None || glm::inverse(view)[3].y <= 0.01f)
+        return;
+    const auto& items = scene.items();
+    if (std::none_of(m_opaqueIndices.begin(), m_opaqueIndices.end(), [&](std::size_t i) {
+        return items[i].material.planarReflection; })) return;
+
+    const int w = std::max(1, width * config.planarPercent / 100);
+    const int h = std::max(1, height * config.planarPercent / 100);
+    if (!m_planarFbo || w != m_planarWidth || h != m_planarHeight)
+    {
+        if (!m_planarFbo) {
+            glGenFramebuffers(1, m_planarFbo.ptr());
+            glGenTextures(1, m_planarColor.ptr());
+            glGenRenderbuffers(1, m_planarDepth.ptr());
+        }
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, m_planarColor.get());
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, w, h, 0, GL_RGBA, GL_FLOAT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        glBindRenderbuffer(GL_RENDERBUFFER, m_planarDepth.get());
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
+        glBindRenderbuffer(GL_RENDERBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, m_planarFbo.get());
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, m_planarColor.get(), 0);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, m_planarDepth.get());
+        glDrawBuffer(GL_COLOR_ATTACHMENT0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            return; // retain IBL/SSR fallback; retry allocation next frame
+        }
+        m_planarWidth = w; m_planarHeight = h;
+    }
+
+    // Reflect world coordinates across y=0. The negative determinant reverses winding.
+    glm::mat4 mirror(1.0f); mirror[1][1] = -1.0f;
+    const glm::mat4 reflectedView = view * mirror;
+    m_planarVP = projection * reflectedView;
+    prepareCulledIndices(scene, Frustum::fromViewProjection(m_planarVP), false, m_planarIndices);
+    m_planarIndices.erase(std::remove_if(m_planarIndices.begin(), m_planarIndices.end(), [&](std::size_t i) {
+        return items[i].material.planarReflection || items[i].material.isTransparent();
+    }), m_planarIndices.end());
+
+    glBindFramebuffer(GL_FRAMEBUFFER, m_planarFbo.get());
+    glViewport(0, 0, w, h);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LESS); glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND); glDisable(GL_STENCIL_TEST);
+    glEnable(GL_CULL_FACE); glCullFace(GL_BACK); glFrontFace(GL_CW);
+    glClearColor(0.035f, 0.045f, 0.07f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    RenderConfig capture = config; capture.enableOutlines = false;
+    m_planarCapturing = true;
+    glEnable(GL_CLIP_DISTANCE0);
+    renderGeometryPass(scene, m_planarIndices, reflectedView, projection,
+        m_cachedCascadeMatrices, m_cachedCascadeSplits, capture, false);
+    glDisable(GL_CLIP_DISTANCE0);
+    if (config.enableSkybox) m_ibl.renderSkybox(reflectedView, projection, config.iblIntensity);
+    m_planarCapturing = false;
+    glFrontFace(GL_CCW);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, m_planarColor.get());
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    glViewport(0, 0, width, height);
+    m_planarActive = true;
+    ++m_stats.planarCaptures;
+    m_stats.planarDraws = m_planarIndices.size() + (config.enableSkybox ? 1 : 0);
+    m_stats.drawCalls += m_stats.planarDraws;
+}
+
 void Renderer::renderGeometryPass(
     const Scene& scene,
     const std::vector<std::size_t>& indices,
@@ -718,12 +799,17 @@ void Renderer::renderGeometryPass(
     m_sceneShader.setMat4("uTransmissionVP", projection * view);
     m_sceneShader.setInt("uUseSSR", reflectionPass ? 1 : 0);
     m_sceneShader.setInt("uSSRSteps", config.ssrSteps);
+    const bool planarPass = m_planarActive && !m_planarCapturing && !transparentPass && !reflectionPass;
+    m_sceneShader.setInt("uCaptureClip", m_planarCapturing ? 1 : 0);
+    m_sceneShader.setMat4("uPlanarVP", m_planarVP);
+    m_sceneShader.setFloat("uPlanarMaxLod", std::floor(std::log2(float(std::max(1, std::max(m_planarWidth, m_planarHeight))))));
     glActiveTexture(GL_TEXTURE14);
-    glBindTexture(GL_TEXTURE_2D, (reflectionPass || (transparentPass && m_transmissionActive)) ? m_transmissionColor.get() : 0);
+    glBindTexture(GL_TEXTURE_2D, planarPass ? m_planarColor.get() :
+        ((reflectionPass || (transparentPass && m_transmissionActive)) ? m_transmissionColor.get() : 0));
     glActiveTexture(GL_TEXTURE15);
     glBindTexture(GL_TEXTURE_2D, (reflectionPass || (transparentPass && m_transmissionActive)) ? m_transmissionDepth.get() : 0);
     m_sceneShader.setInt("uScreenAO", 13);
-    m_sceneShader.setInt("uUseScreenAO", m_ssaoActive && !transparentPass ? 1 : 0);
+    m_sceneShader.setInt("uUseScreenAO", m_ssaoActive && !transparentPass && !m_planarCapturing ? 1 : 0);
     m_sceneShader.setFloat("uViewportWidth", float(m_postProcessor.width()));
     m_sceneShader.setFloat("uViewportHeight", float(m_postProcessor.height()));
     glActiveTexture(GL_TEXTURE13);
@@ -764,6 +850,7 @@ void Renderer::renderGeometryPass(
             !(m_transmissionActive && item.material.isTransmissive());
         if (twoSided) glDisable(GL_CULL_FACE);
 
+        m_sceneShader.setInt("uUsePlanar", planarPass && item.material.planarReflection ? 1 : 0);
         applyMaterial(m_sceneShader, item.material);
         m_sceneShader.setMat4("uModel", item.transform);
         m_sceneShader.setMat3("uNormalMatrix", item.normalMatrix);

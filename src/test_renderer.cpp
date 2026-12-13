@@ -483,10 +483,29 @@ int main()
                 renderer.render(reflection, camera, cfg, width / 2, height / 2);
                 renderer.render(reflection, camera, cfg, width, height);
                 require(glGetError() == GL_NO_ERROR && renderer.validatePipeline(cfg), "SSR survives resize");
+                cfg.enableSSR = false;
+                cfg.enablePlanar = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 1 && renderer.lastStats().planarDraws > 0 &&
+                        renderer.lastStats().ssrCopies == 0 && glGetError() == GL_NO_ERROR,
+                        "Planar captures once without SSR");
+                require(meanAbsDiff(baseline, readFramebufferRGB(width, height)) > 0.1,
+                        "Planar capture changes floor radiance");
+                cfg.enableSSR = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 1 && renderer.lastStats().ssrDraws == 3 &&
+                        glGetError() == GL_NO_ERROR, "Hybrid SSR excludes the three planar receivers");
+                cfg.planarPercent = 50;
+                renderer.render(reflection, camera, cfg, width / 2, height / 2);
+                cfg.planarPercent = 100;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 1 && glGetError() == GL_NO_ERROR,
+                        "Planar survives resize and resolution change");
                 Scene optics;
                 optics.loadOpticsLab();
                 camera.lookAt(optics.suggestedCameraPosition(), optics.suggestedCameraTarget());
                 renderer.render(optics, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 0, "No planar capture without visible receiver");
                 require(renderer.lastStats().ssrCopies == 1 && renderer.lastStats().transmissionCopies == 1 &&
                         glGetError() == GL_NO_ERROR, "SSR and transmission capture in the correct order");
                 cfg.applyStylePreset(ShadingMode::Toon);

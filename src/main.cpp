@@ -62,6 +62,9 @@ namespace
         bool ssao = false;
         bool noTransmission = false;
         bool ssr = false;
+        bool planar = false;
+        int planarPercent = 100;
+        bool fixedCamera = false;
         int ssrSteps = 32;
         bool fxaa = false;
         bool pcss = false;
@@ -172,6 +175,9 @@ namespace
             }
             else if (arg == "--fxaa") { options.fxaa = true; }
             else if (arg == "--ssr") { options.ssr = true; }
+            else if (arg == "--planar") { options.planar = true; }
+            else if (arg == "--planar-percent" && i + 1 < argc) { options.planarPercent = std::clamp(std::atoi(argv[++i]), 25, 100); }
+            else if (arg == "--fixed-camera") { options.fixedCamera = true; }
             else if (arg == "--ssr-steps" && i + 1 < argc) { options.ssrSteps = std::clamp(std::atoi(argv[++i]), 8, 64); }
             else if (arg == "--no-transmission") { options.noTransmission = true; }
             else if (arg == "--ssao") { options.ssao = true; }
@@ -227,6 +233,8 @@ namespace
                   << " | HDR copies: " << stats.transmissionCopies
                   << " | SSR copies: " << stats.ssrCopies
                   << " | SSR draws: " << stats.ssrDraws
+                  << " | Planar captures: " << stats.planarCaptures
+                  << " | Planar draws: " << stats.planarDraws
                   << " | Draws: " << stats.drawCalls
                   << " | Visible: " << stats.visibleItems << "/" << stats.totalItems
                   << " | Style: " << (config.shadingMode == ShadingMode::PBR ? "Realistic" : "Stylized")
@@ -472,13 +480,14 @@ int main(int argc, char* argv[])
     Camera camera(glm::vec3(0.0f, 0.0f, options.stressObjects > 0 ? 20.0f : 5.0f));
 
     InputState inputState;
-    inputState.camera = &camera;
+    inputState.camera = options.fixedCamera ? nullptr : &camera;
 
     glfwSetWindowUserPointer(window, &inputState);
     glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
     glfwSetCursorPosCallback(window, mouseCallback);
     glfwSetScrollCallback(window, scrollCallback);
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (!options.fixedCamera)
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
     int exitCode = 0;
 
@@ -499,6 +508,8 @@ int main(int argc, char* argv[])
         renderConfig.enableSSAO = options.ssao;
         renderConfig.enableTransmission = !options.noTransmission;
         renderConfig.enableSSR = options.ssr;
+        renderConfig.enablePlanar = options.planar;
+        renderConfig.planarPercent = options.planarPercent;
         renderConfig.ssrSteps = options.ssrSteps;
         renderConfig.enableFXAA = options.fxaa;
         renderConfig.enablePCSS = options.pcss;
@@ -583,10 +594,13 @@ int main(int argc, char* argv[])
             glfwPollEvents();
             if (options.recordDemoDir.empty())
             {
-                processInput(
-                    window, inputState, camera, scene, renderConfig,
-                    options, renderer.lastStats(), deltaTime
-                );
+                if (!options.fixedCamera)
+                    processInput(
+                        window, inputState, camera, scene, renderConfig,
+                        options, renderer.lastStats(), deltaTime
+                    );
+                else if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+                    glfwSetWindowShouldClose(window, GLFW_TRUE);
             }
             else
             {

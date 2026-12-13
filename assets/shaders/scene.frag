@@ -48,6 +48,9 @@ uniform sampler2D uTransmissionColor, uTransmissionDepth;
 uniform mat4 uTransmissionVP;
 uniform mat4 uView, uProjection;
 uniform int uUseSSR, uSSRSteps;
+uniform int uUsePlanar;
+uniform mat4 uPlanarVP;
+uniform float uPlanarMaxLod;
 uniform vec3 uRimColor;
 uniform float uRimStrength;
 
@@ -308,22 +311,100 @@ vec3 evalToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughnes
 }
 
 // Positive eye-space depth for the renderer's perspective projection.
+// Planar captures share the optical sampler; the C++ pass never binds both.
+vec3 planarReflection(vec3 fallback, float roughness)
+{
+    if (uUsePlanar == 0) return fallback;
+    vec4 clip = uPlanarVP * vec4(vWorldPos, 1.0);
+    if (clip.w <= 0.0) return fallback;
+    vec2 uv = clip.xy / clip.w * 0.5 + 0.5;
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return fallback;
+    float lod = clamp(roughness * roughness * uPlanarMaxLod, 0.0, uPlanarMaxLod);
+    // Blend toward the prefiltered environment on very rough materials.
+    return mix(textureLod(uTransmissionColor, uv, lod).rgb, fallback, smoothstep(0.55, 1.0, roughness));
+}
+
 float ssrLinearDepth(float depth)
 {
     return uProjection[3][2] / (depth * 2.0 - 1.0 + uProjection[2][2]);
 }
 
-bool ssrProbe(vec3 p, out vec2 uv, out float delta, out bool geometry)
+// A projected segment is linear in screen space, but eye depth and distance
+// along the original ray must be reconstructed with reciprocal clip W.
+// This avoids the uneven pixel spacing of world-distance stepping.
+float ssrRayDepth(float s, float k0, float k1)
 {
-    vec4 clip = uProjection * vec4(p, 1.0);
-    if (clip.w <= 0.0) return false;
-    vec3 ndc = clip.xyz / clip.w;
-    uv = ndc.xy * 0.5 + 0.5;
-    if (any(greaterThan(abs(ndc), vec3(1.0)))) return false;
+    return 1.0 / mix(k0, k1, s);
+}
+
+float ssrRayDistance(float s, float k0, float k1, float length)
+{
+    return length * s * k1 / mix(k0, k1, s);
+}
+
+bool ssrDepthAt(vec2 uv, out float depth)
+{
     float d = textureLod(uTransmissionDepth, uv, 0.0).r;
-    geometry = d < 0.999999;
-    delta = -p.z - ssrLinearDepth(d);
-    return true;
+    depth = ssrLinearDepth(d);
+    return d < 0.999999;
+}
+
+// Soft confidence over a wider footprint, rather than a binary acceptance
+// mask at a single pixel. Compare against the local depth slope so that an
+// inclined but continuous surface is not treated as an object boundary.
+float ssrSurfaceConfidence(vec2 uv, float depth)
+{
+    ivec2 size = textureSize(uTransmissionDepth, 0);
+    ivec2 p = clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1);
+    float confidence = 1.0;
+    float tolerance = 0.025 + 0.006 * depth;
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        ivec2 v = axis == 0 ? ivec2(1, 0) : ivec2(0, 1);
+        float a = texelFetch(uTransmissionDepth, clamp(p - v, ivec2(0), size - 1), 0).r;
+        float b = texelFetch(uTransmissionDepth, clamp(p + v, ivec2(0), size - 1), 0).r;
+        if (a >= 0.999999 || b >= 0.999999) return 0.0;
+        float da = ssrLinearDepth(a) - depth;
+        float db = ssrLinearDepth(b) - depth;
+        confidence *= 1.0 - smoothstep(tolerance, tolerance * 3.0, abs(da + db));
+        if (confidence <= 0.001) return 0.0;
+        // Look farther from the hit to feather the silhouette over several pixels.
+        for (int side = -1; side <= 1; side += 2)
+        {
+            float d = texelFetch(uTransmissionDepth, clamp(p + side * 3 * v, ivec2(0), size - 1), 0).r;
+            float predicted = depth + 3.0 * (side < 0 ? da : db);
+            float residual = abs(ssrLinearDepth(d) - predicted);
+            float valid = d < 0.999999 ? 1.0 - smoothstep(tolerance * 2.0, tolerance * 6.0, residual) : 0.0;
+            confidence *= mix(0.35, 1.0, valid);
+        }
+    }
+    return confidence;
+}
+
+// Resolve a small reflection footprint without leaking foreground/background
+// colors across a depth cliff. The wider roughness blur remains approximate.
+vec3 ssrResolve(vec2 uv, float depth, float roughness, vec3 fallback)
+{
+    vec2 pixel = 1.0 / vec2(textureSize(uTransmissionDepth, 0));
+    float lod = clamp(roughness * roughness * 12.0 + roughness * 2.0, 0.0, 5.0);
+    float radius = 1.0 + roughness * 3.0;
+    vec3 sum = textureLod(uTransmissionColor, uv, lod).rgb * 2.0;
+    float weight = 2.0;
+    float tolerance = 0.04 + depth * 0.012;
+    for (int i = 0; i < 4; ++i)
+    {
+        vec2 axis = i < 2 ? vec2(1, 0) : vec2(0, 1);
+        vec2 tap = uv + axis * (i % 2 == 0 ? radius : -radius) * pixel;
+        if (any(lessThan(tap, vec2(0))) || any(greaterThan(tap, vec2(1)))) continue;
+        float d;
+        if (!ssrDepthAt(tap, d)) continue;
+        float w = 1.0 - smoothstep(tolerance, tolerance * 3.0, abs(d - depth));
+        sum += textureLod(uTransmissionColor, tap, lod).rgb * w;
+        weight += w;
+    }
+    // Missing neighbors are evidence of an uncertain silhouette, not a reason
+    // to stretch the remaining color into the missing region.
+    return mix(fallback, sum / weight, mix(0.5, 1.0, (weight - 2.0) / 4.0));
 }
 
 vec3 screenReflection(vec3 N, vec3 R, float roughness, vec3 fallback)
@@ -331,53 +412,82 @@ vec3 screenReflection(vec3 N, vec3 R, float roughness, vec3 fallback)
     if (uUseSSR == 0 || roughness >= 0.65) return fallback;
     vec3 origin = (uView * vec4(vWorldPos, 1.0)).xyz;
     vec3 ray = normalize(mat3(uView) * R);
-    // Offset along the surface normal to avoid immediately hitting the source.
     origin += normalize(mat3(uView) * N) * max(0.035, -origin.z * 0.002);
-    float previousT = 0.0;
-    vec2 uv;
-    float previousDelta;
-    bool hasGeometry;
-    if (!ssrProbe(origin, uv, previousDelta, hasGeometry)) return fallback;
-    float maxDistance = 18.0;
+    const float maxDistance = 18.0;
+    float rayLength = maxDistance;
+    // Clip against the near and far planes before projecting the endpoint.
+    float nearDepth = ssrLinearDepth(0.0) * 1.01;
+    float farDepth = ssrLinearDepth(1.0) * 0.999;
+    if (ray.z > 0.00001) rayLength = min(rayLength, (-nearDepth - origin.z) / ray.z);
+    if (ray.z < -0.00001) rayLength = min(rayLength, (-farDepth - origin.z) / ray.z);
+    if (rayLength <= 0.09) return fallback;
+    vec4 c0 = uProjection * vec4(origin, 1.0);
+    vec4 c1 = uProjection * vec4(origin + ray * rayLength, 1.0);
+    if (min(c0.w, c1.w) <= 0.0) return fallback;
+    float k0 = 1.0 / c0.w, k1 = 1.0 / c1.w;
+    vec2 uv0 = c0.xy * k0 * 0.5 + 0.5;
+    vec2 uv1 = c1.xy * k1 * 0.5 + 0.5;
+    if (any(lessThan(uv0, vec2(0))) || any(greaterThan(uv0, vec2(1)))) return fallback;
+    vec2 duv = uv1 - uv0;
+    float endS = 1.0;
+    for (int axis = 0; axis < 2; ++axis)
+    {
+        if (duv[axis] > 0.000001) endS = min(endS, (0.9999 - uv0[axis]) / duv[axis]);
+        if (duv[axis] < -0.000001) endS = min(endS, (0.0001 - uv0[axis]) / duv[axis]);
+    }
+    if (endS <= 0.0) return fallback;
+    // Allocate the full sample budget over the visible projected ray instead
+    // of wasting samples beyond the screen. Near-zero projected length is OK:
+    // a ray pointing along the view axis can still cross depth.
     int steps = clamp(uSSRSteps, 8, 64);
+    float previousS = 0.0;
+    float sceneDepth;
+    bool geometry = ssrDepthAt(uv0, sceneDepth);
+    float previousDelta = geometry ? ssrRayDepth(0.0, k0, k1) - sceneDepth : -1.0;
     for (int i = 1; i <= 64; ++i)
     {
         if (i > steps) break;
-        float fraction = float(i) / float(steps);
-        float t = 0.04 + maxDistance * fraction * sqrt(fraction);
-        float delta;
-        if (!ssrProbe(origin + ray * t, uv, delta, hasGeometry)) break;
-        // Look for a front-to-back depth crossing, not simply any hidden point.
-        if (hasGeometry && delta >= 0.0 && previousDelta < 0.0)
+        float s = endS * float(i) / float(steps);
+        vec2 uv = uv0 + duv * s;
+        geometry = ssrDepthAt(uv, sceneDepth);
+        float delta = geometry ? ssrRayDepth(s, k0, k1) - sceneDepth : -1.0;
+        if (geometry && delta >= 0.0 && previousDelta < 0.0)
         {
-            float lo = previousT, hi = t;
-            for (int j = 0; j < 5; ++j)
+            float lo = previousS, hi = s;
+            for (int j = 0; j < 7; ++j)
             {
                 float mid = (lo + hi) * 0.5;
-                vec2 midUV; float midDelta; bool midGeometry;
-                if (!ssrProbe(origin + ray * mid, midUV, midDelta, midGeometry)) return fallback;
-                if (midGeometry && midDelta >= 0.0) hi = mid;
+                float d;
+                bool valid = ssrDepthAt(uv0 + duv * mid, d);
+                if (valid && ssrRayDepth(mid, k0, k1) >= d) hi = mid;
                 else lo = mid;
             }
-            vec3 hit = origin + ray * hi;
-            if (!ssrProbe(hit, uv, delta, hasGeometry)) return fallback;
-            float thickness = 0.10 + 0.012 * abs(hit.z);
-            if (hasGeometry && hi > 0.09 && delta >= 0.0 && delta < thickness)
+            uv = uv0 + duv * hi;
+            geometry = ssrDepthAt(uv, sceneDepth);
+            float rayDepth = ssrRayDepth(hi, k0, k1);
+            float t = ssrRayDistance(hi, k0, k1, rayLength);
+            delta = rayDepth - sceneDepth;
+            float thickness = 0.045 + 0.006 * rayDepth;
+            if (geometry && t > 0.09 && delta >= 0.0 && delta < thickness)
             {
                 float edge = min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y));
-                float confidence = smoothstep(0.0, 0.075, edge)
-                    * (1.0 - smoothstep(0.35, 0.65, roughness))
-                    * (1.0 - smoothstep(12.0, maxDistance, hi))
-                    * (1.0 - smoothstep(thickness * 0.5, thickness, delta));
-                float maxLod = floor(log2(float(max(textureSize(uTransmissionColor, 0).x,
-                                                   textureSize(uTransmissionColor, 0).y))));
-                vec3 reflected = textureLod(uTransmissionColor, uv,
-                    min(maxLod, roughness * roughness * 12.0)).rgb;
-                // The local HDR radiance is already lit; do not scale it by IBL intensity.
-                return mix(fallback, reflected, confidence);
+                float confidence = smoothstep(0.015, 0.16, edge)
+                    * (1.0 - smoothstep(0.30, 0.65, roughness))
+                    * (1.0 - smoothstep(8.0, maxDistance, t))
+                    * smoothstep(0.09, 0.30, t)
+                    * (1.0 - smoothstep(thickness * 0.25, thickness, delta));
+                confidence *= ssrSurfaceConfidence(uv, sceneDepth);
+                if (confidence > 0.001)
+                    return mix(fallback, ssrResolve(uv, sceneDepth, roughness, fallback), confidence);
+                // A rejected silhouette is not a trusted hit; continue tracing.
             }
+            // Restore the coarse sample's delta for the next interval. The
+            // refined hit may lie on a different depth layer.
+            float coarseDepth;
+            bool coarseValid = ssrDepthAt(uv0 + duv * s, coarseDepth);
+            delta = coarseValid ? ssrRayDepth(s, k0, k1) - coarseDepth : -1.0;
         }
-        previousT = t;
+        previousS = s;
         previousDelta = delta;
     }
     return fallback;
@@ -400,7 +510,9 @@ vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float
     vec3 R = reflect(-V, N);
     vec3 prefilteredColor = textureLod(uPrefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb;
     vec2 brdf = texture(uBrdfLUT, vec2(NdotV, roughness)).rg;
-    vec3 reflected = screenReflection(N, R, roughness, prefilteredColor * uIBLIntensity);
+    vec3 fallback = prefilteredColor * uIBLIntensity;
+    vec3 reflected = uUsePlanar != 0 ? planarReflection(fallback, roughness) :
+        screenReflection(N, R, roughness, fallback);
     vec3 specular = reflected * (F * brdf.x + brdf.y);
 
     return (kD * diffuse * screenAO * (1.0 - transmission) * uIBLIntensity + specular) * ao;

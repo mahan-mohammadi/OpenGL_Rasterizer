@@ -132,6 +132,8 @@ Other tested environments: [Empty Warehouse 01](https://polyhaven.com/a/empty_wa
 | `--fxaa` | Enable FXAA |
 | `--ssr` | Enable screen-space reflections (off by default) |
 | `--ssr-steps N` | Ray-march samples (8–64, default 32); requires `--ssr` |
+| `--planar` | Enable horizontal planar reflection capture on marked floor panels |
+| `--planar-percent N` | Planar capture resolution (25–100%, default 100) |
 | `--ssao` | Enable SSAO |
 | `--pcss` | Enable directional PCSS |
 | `--shadow-light-angle X` | Light angular radius in degrees (0.1–8; default 2) |
@@ -144,6 +146,7 @@ Other tested environments: [Empty Warehouse 01](https://polyhaven.com/a/empty_wa
 | `--threads N` | CPU worker count |
 | `--stress N` | Stress scene object count |
 | `--frames N` | Exit after N frames |
+| `--fixed-camera` | Keep the scene camera fixed; ignore interactive camera and scene input (Escape still exits; demo orbit unchanged) |
 | `--stats` | Print performance telemetry |
 | `--screenshot PATH` | Save PNG |
 | `--record-demo DIR` | Capture showcase orbit sequence |
@@ -258,8 +261,9 @@ unchanged.
 
 SSR captures the opaque HDR color (with mipmaps) and depth after the skybox,
 then re-shades potentially glossy opaque items with `GL_EQUAL` and depth writes
-disabled. Rays march in view space, detect front-to-back depth crossings,
-refine hits with five binary subdivisions, reject excessive depth thickness,
+disabled. In M10.2.2 rays traverse a clipped projected segment with
+perspective-correct depth, detect front-to-back depth crossings,
+refine hits with seven binary subdivisions, reject excessive depth thickness,
 and fade near edges, at distance and for rough surfaces. The hit radiance
 replaces the prefiltered IBL specular sample, retaining the BRDF and Fresnel
 weighting. The original environment is used on misses. When both SSR and glass
@@ -274,11 +278,98 @@ transparent objects or multiple reflection bounces; thin geometry and depth
 discontinuities can cause missed hits or artifacts. Roughness filtering is an
 approximation, not stochastic glossy reflection tracing.
 
+### M10.2.1: reflection quality refinement
+
+The initial Reflection Lab screenshots showed streaking at sphere silhouettes,
+step-shaped column reflections and abrupt SSR-to-IBL transitions. The revised
+shader uses a local four-neighbor depth-continuity confidence, tighter hit
+thickness, two additional binary subdivisions, wider screen-edge and distance
+fades and slightly stronger roughness-dependent mip filtering. These changes
+are heuristics; they can suppress legitimate reflections near depth edges and
+cannot reconstruct hidden or off-screen geometry. Additional samples may affect
+GPU time. The SSR-disabled path is unchanged.
+
+Use `--fixed-camera` for repeatable comparisons; confirm the actual framebuffer
+size is identical across runs. For example:
+
+```bash
+./build/renderer --scene reflection --fixed-camera --ssr --ssr-steps 16 --fxaa --frames 300 --stats --screenshot ssr-refined.png
+```
+
+### M10.2.2: projected traversal and silhouette filtering
+
+The second refinement replaces uneven world-space steps with a bounded,
+screen-space segment traversal. Clip near/far and viewport bounds before
+sampling, reconstruct eye depth and distance with reciprocal clip W, and
+refine crossings in projected coordinates. This is a fixed-budget trace,
+not exhaustive per-pixel DDA; thin objects can still be skipped. A wider
+three-pixel depth-continuity footprint softens confidence near silhouettes.
+Four neighboring HDR taps are weighted by their depth agreement with the
+hit, and unsupported taps fade toward the environment. Mipmap filtering is
+still approximate and can mix depth layers at higher roughness. The stricter
+hit acceptance can hide some real reflections; the wider filter adds texture
+reads and is not guaranteed to improve GPU time. SSR-off behavior is unchanged.
+
+The shader compiles and links on Mesa OpenGL 3.3 and passes the synthetic
+GPU tests at 8, 16, 32 and 64 steps, including an intersection before an
+out-of-view endpoint and a soft confidence reduction near a wider depth cliff.
+Run `python3 tests/ssr_mesa_smoke.py` from the repository root to reproduce.
+Real-scene validation on the P530 is pending; this is not a guarantee of
+artifact-free reflections. Use 32 steps for the first fixed-camera comparison.
+
+### M10.2.3 — Hybrid planar reflections
+
+The Reflection Lab floor can now use a single mirrored-camera HDR render
+instead of screen-space intersections. The three coplanar receivers share one
+texture. Geometry is independently culled in the reflected frustum, receivers
+are excluded to prevent recursion, and a hardware clip plane rejects geometry
+below world y=0. Reflection sampling is projective, uses roughness-dependent
+mipmaps, and replaces the environment radiance within the existing PBR BRDF.
+Optional SSR is restricted to other glossy objects when the capture is active.
+
+```sh
+./build/renderer --scene reflection --fixed-camera --planar --fxaa --stats
+./build/renderer --scene reflection --fixed-camera --planar --planar-percent 50 --fxaa --stats
+./build/renderer --scene reflection --fixed-camera --planar --ssr --ssr-steps 16 --fxaa --stats
+```
+
+Design references (independent C++/GLSL implementation):
+
+- [three.js Reflector source](https://github.com/mrdoob/three.js/blob/dev/examples/jsm/objects/Reflector.js): reflected camera, capture target, clipping, recursion avoidance.
+- [Unreal planar reflections](https://dev.epicgames.com/documentation/unreal-engine/planar-reflections?application_version=4.27): additional scene rendering for planar mirrors.
+- [Unity HDRP reflection hierarchy](https://docs.unity.cn/Packages/com.unity.render-pipelines.high-definition%4014.0/manual/Reflection-in-HDRP.html): fallback between reflection sources.
+- [AMD FidelityFX SSSR](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/stochastic-screen-space-reflections/): reference for future dedicated SSR radiance, hierarchical depth and denoising stages; not a direct SDK integration.
+
+Current scope: one horizontal plane at y=0, marked procedural receivers,
+opaque capture geometry only, existing main-camera shadow cascades reused,
+no recursive mirrors or true roughness convolution. Curved surfaces still use
+IBL/optional experimental SSR. Full-resolution capture is the quality default;
+reduce capture resolution to trade quality for GPU cost. Planar capture and
+projection/clipping were tested in synthetic Mesa GL 3.3 tests; full C++ and
+real-scene validation are pending. Telemetry reports `Planar captures` and
+`Planar draws`. With planar disabled the existing path is retained.
+
+Reported M10.2 Reflection Lab measurements on Mesa Intel HD Graphics P530,
+1153 × 1254, 300 frames per run (before M10.2.1):
+
+| SSR steps | FPS | GPU ms | SSR draws |
+|---|---:|---:|---:|
+| Off | 86.25 | 12.11 | 0 |
+| 8 | 44.74 | 26.11 | 6 |
+| 16 | 42.85 | 23.04 | 6 |
+| 32 | 36.05 | 27.36 | 6 |
+| 64 | 28.14 | 36.63 | 6 |
+
+These are single-run results, with differing viewpoints visible in the
+screenshots. M10.2.1 performance and real-scene visual quality are not yet measured.
+
 ### Verification status
 
 M10.2 shaders compiled and linked on Mesa OpenGL 3.3; snapshot operations were
 checked in a surfaceless EGL context. A synthetic depth-plane GPU test exercised
-a known hit, rough-surface, offscreen and sky-depth fallbacks. C++ integration and visual regression
+a known hit, rough-surface, offscreen and sky-depth fallbacks. M10.2.1 additionally
+passes synthetic depth-cliff, sky-silhouette and continuous-slope tests. The
+original M10.2 ran on the P530; the M10.2.1 C++ build and visual regression
 remain to be run on a development machine with GLFW, GLM, Assimp and stb.
 
 The first user-reported M10.1 benchmark (1153 × 1254, 120.11 FPS enabled,
@@ -385,7 +476,7 @@ measurements or showcase screenshots are claimed yet.
 - [x] M9.6: Directional PCSS and Ancient Temple
 - [ ] M10: Advanced materials and screen-space optics
   - [x] M10.1: Screen-space transmission/refraction, absorption, approximate dispersion and Optics Lab implementation (full integration test pending)
-  - [x] M10.2: Screen-space reflections and Reflection Lab (integration tests pending)
+  - [x] M10.2: Screen-space reflections and Reflection Lab (runtime benchmark reported; M10.2.1 refinement pending real-scene validation)
   - [ ] M10.3: Advanced PBR material layers and asset import
   - [ ] M10.4: SSAO optimization and quality presets
   - [ ] M10.5: OpenEXR and per-pass profiling

@@ -30,6 +30,8 @@ struct RenderConfig
     bool enableTransmission = true; // only affects explicitly transmissive materials
     bool enableSSR = false; // optional second opaque shading pass
     int ssrSteps = 32;
+    bool enablePlanar = false;
+    int planarPercent = 100; // capture resolution relative to main framebuffer
     bool enableFXAA = false;
     bool enablePCSS = false;
     float shadowLightAngle = 2.0f; // angular radius in degrees
@@ -88,6 +90,8 @@ struct RenderConfig
         const bool transmission = enableTransmission;
         const bool ssr = enableSSR;
         const int steps = ssrSteps;
+        const bool planar = enablePlanar;
+        const int planarRes = planarPercent;
         const bool fxaa = enableFXAA;
         const bool pcss = enablePCSS;
         const float lightAngle = shadowLightAngle;
@@ -102,6 +106,8 @@ struct RenderConfig
         enableTransmission = transmission;
         enableSSR = ssr;
         ssrSteps = steps;
+        enablePlanar = planar;
+        planarPercent = planarRes;
         enableFXAA = fxaa;
         enablePCSS = pcss;
         shadowLightAngle = lightAngle;
@@ -114,7 +120,7 @@ struct RenderConfig
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (ssrSteps < 8 || ssrSteps > 64 || !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if (planarPercent < 25 || planarPercent > 100 || ssrSteps < 8 || ssrSteps > 64 || !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -127,6 +133,7 @@ struct RenderConfig
     void sanitize()
     {
         ssrSteps = std::clamp(ssrSteps, 8, 64);
+        planarPercent = std::clamp(planarPercent, 25, 100);
         shadowLightAngle = (shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ? shadowLightAngle : 2.0f;
         bloomLevels = std::clamp(bloomLevels, 1, 6);
         ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
@@ -160,6 +167,8 @@ struct MaterialParams
     glm::vec3 attenuationColor{1.0f}; // transmittance at attenuationDistance
     float attenuationDistance = 1.0f;
     float dispersion = 0.0f; // red/blue IOR offset around green
+
+    bool planarReflection = false; // opt-in horizontal reflector at world y=0
 
     bool isTransmissive() const { return transmission > 0.0f; }
     bool isTransparent() const { return opacity < 0.999f || isTransmissive(); }

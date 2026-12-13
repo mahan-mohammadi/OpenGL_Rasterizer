@@ -57,3 +57,79 @@ def check(name,roughness,ray,expected):
  uf(loc(q,b'testRoughness'),roughness);u3(loc(q,b'testRay'),*ray);draw(4,0,3);pixel=(C.c_ubyte*4)();rp(32,32,1,1,0x1908,0x1401,pixel);assert err()==0;print(name,list(pixel));assert pixel[expected]>230 and pixel[1-expected]<25
 plane((-A+B/5)*.5+.5);check('Known depth crossing',.1,(.1,0,-1),0);check('Rough surface fallback',.8,(.1,0,-1),1);check('Offscreen fallback',.1,(1,0,0),1)
 plane(1);check('Sky depth fallback',.1,(.1,0,-1),1)
+# At the known hit (pixel x=8), a large depth discontinuity in a
+# neighboring pixel should no longer contribute a spurious HDR reflection.
+near_depth=(-A+B/5)*.5+.5
+far_depth=(-A+B/10)*.5+.5
+def cliff(left_depth):
+ data=(F*256)(*[left_depth if x<8 else near_depth for y in range(16) for x in range(16)])
+ tex(0x0DE1,0,0x81A6,16,16,0,0x1902,0x1406,data)
+cliff(far_depth);check('Depth silhouette fallback',.1,(.1,0,-1),1)
+cliff(1);check('Sky silhouette fallback',.1,(.1,0,-1),1)
+# A small, continuous depth slope must not be mistaken for a silhouette.
+data=(F*256)(*[(-A+B/(5.0+0.01*(x-8)))*.5+.5 for y in range(16) for x in range(16)])
+tex(0x0DE1,0,0x81A6,16,16,0,0x1902,0x1406,data)
+check('Continuous sloped surface hit',.1,(.1,0,-1),0)
+# The clipped projected segment must retain intersections before leaving the
+# screen, even when the endpoint itself is outside the viewport.
+plane(near_depth)
+for steps in (8,16,32,64):
+ ui(loc(q,b'uSSRSteps'),steps)
+ check(f'Projected ray, {steps} steps',.1,(.1,0,-1),0)
+# This ray exits the screen after intersecting the depth-5 plane.
+ui(loc(q,b'uSSRSteps'),32)
+plane((-A+B/3.2)*.5+.5)
+check('Hit before offscreen endpoint',.1,(1.4,0,-1),0)
+# A depth cliff three pixels away should yield a soft confidence reduction,
+# not the binary full-strength reflection of a one-pixel neighborhood.
+data=(F*256)(*[far_depth if x<6 else near_depth for y in range(16) for x in range(16)])
+tex(0x0DE1,0,0x81A6,16,16,0,0x1902,0x1406,data)
+uf(loc(q,b'testRoughness'),.1);u3(loc(q,b'testRay'),.1,0,-1);draw(4,0,3)
+pixel=(C.c_ubyte*4)();rp(32,32,1,1,0x1908,0x1401,pixel)
+print('Wide silhouette feather',list(pixel));assert err()==0 and 30<pixel[0]<180 and 70<pixel[1]<225
+
+# Planar reflection: the production vertex shader clips the wrong half-space,
+# and a reflected view reverses winding. Test rasterization and projective
+# sampling using an HDR target, not a pre-populated reflection image.
+def program(vsource, fsource):
+ p=cp()
+ for code,typ in [(vsource,0x8B31),(fsource,0x8B30)]:
+  sh=create(typ); src=S(code.encode()); source(sh,1,C.byref(src),None); compile(sh)
+  ok=I();get(sh,0x8B81,C.byref(ok));buf=C.create_string_buffer(8192);log(sh,8192,None,buf);assert ok.value,buf.value;attach(p,sh)
+ link(p);gp(p,0x8B82,C.byref(ok));assert ok.value
+ return p
+capture=program((root/'scene.vert').read_text(),'''#version 330 core
+in vec3 vWorldPos; out vec4 FragColor;
+void main(){FragColor=vec4(vWorldPos.y>0.0?vec3(1,0,0):vec3(0,0,1),1);}''')
+# Two CCW triangles: above and below y=0. Only the upper one is reflected.
+verts=(F*18)(-.6,.2,0,.6,.2,0,0,.8,0, -.6,-.8,0,.6,-.8,0,0,-.2,0)
+gb=fn(G,'glGenBuffers',None,[I,P]); bb=fn(G,'glBindBuffer',None,[U,U]); bd=fn(G,'glBufferData',None,[U,C.c_ssize_t,P,U]); attr=fn(G,'glVertexAttribPointer',None,[U,I,U,U,I,P]); ena=fn(G,'glEnableVertexAttribArray',None,[U]); enable=fn(G,'glEnable',None,[U]); disable=fn(G,'glDisable',None,[U]); front=fn(G,'glFrontFace',None,[U]); cc=fn(G,'glClearColor',None,[F,F,F,F]); cull=fn(G,'glCullFace',None,[U]);
+vbo=U();gb(1,C.byref(vbo));bb(0x8892,vbo.value);bd(0x8892,C.sizeof(verts),verts,0x88E4);attr(0,3,0x1406,0,0,None);ena(0)
+mirror=(F*16)(1,0,0,0,0,-1,0,0,0,0,1,0,0,0,0,1)
+use(capture)
+for name,mat in [(b'uModel',ident),(b'uView',mirror),(b'uProjection',ident)]:um(loc(capture,name),1,0,mat)
+ui(loc(capture,b'uCaptureClip'),1)
+bindfb(0x8D40,fb.value);vp(0,0,64,64);cc(0,0,0,1);clear(0x4100)
+enable(0x3000);enable(0x0B44);cull(0x0405);front(0x0900);draw(4,0,6)
+def sample(x,y):
+ pixel=(C.c_ubyte*4)();rp(x,y,1,1,0x1908,0x1401,pixel);return list(pixel)
+assert sample(32,18)[0]>230, sample(32,18)
+assert sample(32,46)[:3]==[0,0,0], sample(32,46)
+disable(0x3000);disable(0x0B44);front(0x0901);bindfb(0x8D40,0)
+at(0x84C0);bt(0x0DE1,ids[0]);mip(0x0DE1);tp(0x0DE1,0x2801,0x2703);tp(0x0DE1,0x2800,0x2601)
+print('Planar mirrored winding, world-plane clip, HDR capture: PASS')
+planar_body=frag[frag.index('vec3 planarReflection('):frag.index('float ssrLinearDepth(')]
+planar=program(vs,'''#version 330 core
+out vec4 FragColor;
+uniform sampler2D uTransmissionColor;
+uniform int uUsePlanar;
+uniform mat4 uPlanarVP;
+uniform float uPlanarMaxLod;
+uniform vec3 vWorldPos;
+'''+planar_body+'''\nvoid main(){FragColor=vec4(planarReflection(vec3(0,1,0),0.04),1);}''')
+use(planar);ui(loc(planar,b'uTransmissionColor'),0);ui(loc(planar,b'uUsePlanar'),1);um(loc(planar,b'uPlanarVP'),1,0,ident);uf(loc(planar,b'uPlanarMaxLod'),6)
+u3(loc(planar,b'vWorldPos'),0,-.45,0);draw(4,0,3);assert sample(32,32)[0]>230
+u3(loc(planar,b'vWorldPos'),2,0,0);draw(4,0,3);assert sample(32,32)[1]>230
+ui(loc(planar,b'uUsePlanar'),0);u3(loc(planar,b'vWorldPos'),0,-.45,0);draw(4,0,3);assert sample(32,32)[1]>230
+assert err()==0
+print('Planar projective sampling, out-of-bounds and disabled fallbacks: PASS')

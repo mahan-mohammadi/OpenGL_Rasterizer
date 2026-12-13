@@ -28,6 +28,8 @@ struct RenderStats
     std::size_t transmissionCopies = 0;
     std::size_t ssrCopies = 0;
     std::size_t ssrDraws = 0;
+    std::size_t planarCaptures = 0;
+    std::size_t planarDraws = 0;
     double totalCpuRenderMs = 0.0;
     double cpuFrameMs = 0.0;
     double gpuFrameMs = 0.0;
@@ -123,6 +125,8 @@ private:
         const RenderConfig& config
     ) const;
 
+    void capturePlanar(const Scene& scene, const glm::mat4& view,
+        const glm::mat4& projection, const RenderConfig& config, int width, int height);
     void captureOpticalBackground();
     static void applyMaterial(const Shader& shader, const MaterialParams& mat);
     static void drawItem(const RenderItem& item, const Shader& shader, bool bindTextures);
@@ -142,6 +146,13 @@ private:
     SSAO m_ssao;
     bool m_ssaoActive = false;
     bool m_transmissionActive = false;
+    bool m_planarActive = false, m_planarCapturing = false;
+    ScopedFramebuffer m_planarFbo;
+    ScopedTexture m_planarColor;
+    ScopedRenderbuffer m_planarDepth;
+    int m_planarWidth = 0, m_planarHeight = 0;
+    glm::mat4 m_planarVP{1.0f};
+    std::vector<std::size_t> m_planarIndices;
     ScopedTexture m_transmissionColor, m_transmissionDepth;
     int m_transmissionWidth = 0, m_transmissionHeight = 0;
 
