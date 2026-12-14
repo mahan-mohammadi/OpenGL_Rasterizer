@@ -126,6 +126,23 @@ void Mesh::draw(const Shader& shader, bool bindTextures) const
     bool hasAOMap = false;
     bool hasEmissiveMap = false;
 
+    const float cutoff = material ? material->alphaCutoff : -1.0f;
+    shader.setFloat("uAlphaCutoff", cutoff);
+    if (!bindTextures) {
+        // Alpha-tested foliage and curtains must also cut out their shadow/AO silhouettes.
+        if (cutoff >= 0.0f) {
+            for (const Texture& texture : textures) {
+                if (texture.type == "texture_diffuse" || texture.type == "texture_baseColor") {
+                    glActiveTexture(GL_TEXTURE0);
+                    glBindTexture(GL_TEXTURE_2D, texture.id);
+                    shader.setInt("uAlbedoMap", 0);
+                    hasDiffuseTexture = true;
+                    break;
+                }
+            }
+        }
+        shader.setInt("uHasAlbedoMap", hasDiffuseTexture ? 1 : 0);
+    }
     if (bindTextures)
     {
         if (material.has_value())
@@ -144,6 +161,15 @@ void Mesh::draw(const Shader& shader, bool bindTextures) const
             shader.setVec3("uAttenuationColor", material->attenuationColor);
             shader.setFloat("uAttenuationDistance", material->attenuationDistance);
             shader.setFloat("uDispersion", material->dispersion);
+            shader.setFloat("uClearcoat", material->clearcoat);
+            shader.setFloat("uClearcoatRoughness", material->clearcoatRoughness);
+            shader.setFloat("uAnisotropy", material->anisotropy);
+            shader.setFloat("uAnisotropyRotation", material->anisotropyRotation);
+            shader.setVec3("uSheenColor", material->sheenColor);
+            shader.setFloat("uSheenRoughness", material->sheenRoughness);
+            shader.setFloat("uIridescence", material->iridescence);
+            shader.setFloat("uIridescenceIOR", material->iridescenceIOR);
+            shader.setFloat("uIridescenceThickness", material->iridescenceThickness);
         }
 
         // Texture unit layout:

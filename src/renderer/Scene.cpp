@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace
 {
@@ -98,8 +99,8 @@ void DirectionalLight::computeCascades(
 {
     constexpr std::size_t kCascades = 3;
     constexpr float lambda = 0.65f;
-    const float safeNear = std::max(0.05f, nearPlane);
-    const float safeFar = std::max(safeNear + 5.0f, cascadeMaxDistance);
+    const float safeNear = std::max(0.001f, nearPlane);
+    const float safeFar = std::max(safeNear * 2.0f, cascadeMaxDistance);
     const float safeAspect = (aspectRatio > 0.0f) ? aspectRatio : 1.0f;
 
     const glm::vec3 dir = glm::normalize(direction);
@@ -175,9 +176,18 @@ void DirectionalLight::computeCascades(
     }
 }
 
+void Scene::replaceWith(Scene&& replacement)
+{
+    const auto previous = m_shadowVersion;
+    *this = std::move(replacement);
+    m_shadowVersion = previous + 1;
+}
+
 void Scene::clear()
 {
     m_reflectionProbe.reset();
+    m_importedBounds.reset();
+    m_suggestedNearPlane = 0.1f;
     m_items.clear();
     m_pointLights.clear();
     m_ownedMeshes.clear();
@@ -808,6 +818,38 @@ void Scene::loadReflectionLab()
     markShadowsDirty();
 }
 
+void Scene::loadAdvancedMaterialLab()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr=mesh.get(); m_ownedMeshes.push_back(std::move(mesh)); return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat, float radius, bool shadow=true) {
+        RenderItem item; item.mesh=mesh; item.basePosition=pos; item.material=mat;
+        item.localBounds={glm::vec3(0),radius}; item.castsShadow=shadow;
+        updateItemTransform(item,0.0f); m_items.push_back(item);
+    };
+    MaterialParams stage; stage.albedo={0.10f,0.12f,0.15f}; stage.metallic=0; stage.roughness=.7f;
+    add(own(Geometry::createPlane(20,20)),{0,0,0},stage,15,false);
+    auto sphere=own(Geometry::createSphere(.73f,48,64));
+    auto plinth=own(Geometry::createCylinder(.85f,.36f,48));
+    for (int col=0;col<4;++col) for(int row=0;row<2;++row) {
+        MaterialParams m; m.metallic=0; m.roughness=.38f;
+        if(col==0) {m.albedo={.55f,.025f,.045f}; m.clearcoat=row?1.0f:0.0f; m.clearcoatRoughness=.08f;}
+        if(col==1) {m.albedo={.82f,.86f,.91f}; m.metallic=1; m.anisotropy=row?.85f:0.0f;}
+        if(col==2) {m.albedo={.025f,.065f,.24f}; m.roughness=.8f; if(row)m.sheenColor={.25f,.48f,.95f}; m.sheenRoughness=.55f;}
+        if(col==3) {m.albedo={.22f,.28f,.36f}; m.metallic=.6f; m.roughness=.18f; m.iridescence=row?1.0f:0.0f; m.iridescenceThickness=380.0f;}
+        glm::vec3 p{(col-1.5f)*2.5f,0,row? -1.35f:1.35f};
+        add(plinth,p+glm::vec3(0,.18f,0),stage,.9f);
+        add(sphere,p+glm::vec3(0,1.09f,0),m,.73f);
+    }
+    m_directionalLight.direction=glm::normalize(glm::vec3(-.5f,-1,-.4f));
+    m_directionalLight.intensity=1.1f;
+    m_pointLights={{{-4,4,3},{1,.82f,.65f},40,false},{{4,4,-2},{.55f,.75f,1},36,false}};
+    m_suggestedCameraPos={0,7.0f,13.0f}; m_suggestedCameraTarget={0,.75f,0}; m_suggestedFarPlane=80;
+    markShadowsDirty();
+}
+
 void Scene::loadOpticsLab()
 {
     clear();
@@ -1011,35 +1053,56 @@ void Scene::loadModel(const std::string& path)
     const glm::vec3 minB = modelPtr->boundsMin();
     const glm::vec3 maxB = modelPtr->boundsMax();
     const glm::vec3 center = 0.5f * (minB + maxB);
-    const float radius = std::max(1.0f, 0.5f * glm::length(maxB - minB));
-
+    const float radius = std::max(0.01f, 0.5f * glm::length(maxB - minB));
     m_directionalLight.shadowCenter = center;
     m_directionalLight.shadowOrthoHalfExtent = radius * 1.25f;
     m_directionalLight.shadowDistance = radius * 2.5f;
-    m_directionalLight.shadowNearPlane = std::max(0.1f, radius * 0.05f);
+    m_directionalLight.shadowNearPlane = std::max(0.001f, radius * 0.05f);
     m_directionalLight.shadowFarPlane = radius * 5.0f;
-
+    m_directionalLight.cascadeMaxDistance = radius * 8.0f;
     m_ownedModels.push_back(std::move(model));
-
-    RenderItem item;
-    item.model = modelPtr;
-    item.transform = glm::mat4(1.0f);
-    item.normalMatrix = glm::mat3(1.0f);
-    item.material = MaterialParams{};
-    item.material.albedo = glm::vec3(1.0f);
-    item.localBounds = BoundingSphere{center, radius};
-    item.worldBounds = item.localBounds;
-    item.castsShadow = true;
-    item.isStatic = true;
-    m_items.push_back(item);
-
-    m_suggestedCameraTarget = center;
-    m_suggestedCameraPos = center + glm::vec3(0.0f, radius * 0.25f, radius * 2.4f);
-    m_suggestedFarPlane = std::max(200.0f, radius * 12.0f);
-
-    addDefaultPointLights(center, std::max(1.0f, radius * 0.4f));
+    for (const auto& part : modelPtr->parts()) {
+        RenderItem item;
+        item.mesh = part.mesh;
+        item.material = part.material;
+        item.localBounds = {0.5f * (part.min + part.max),
+                            0.5f * glm::length(part.max - part.min)};
+        item.worldBounds = item.localBounds;
+        item.excludeFromProbe = part.material.isTransmissive();
+        m_items.push_back(item);
+    }
+    m_suggestedNearPlane = std::max(0.001f, radius * 0.005f);
+    m_suggestedFarPlane = std::max(1.0f, radius * 16.0f);
+    ReflectionProbe bounds;
+    bounds.center = center;
+    bounds.boxMin = minB - glm::vec3(radius * 0.1f);
+    bounds.boxMax = maxB + glm::vec3(radius * 0.1f);
+    bounds.blendDistance = radius * 0.1f;
+    m_importedBounds = bounds;
+    configureImportedView(16.0f / 9.0f);
+    // Neutral daylight and environment instead of the demo's colored lights.
     markShadowsDirty();
 }
+
+void Scene::configureImportedView(float aspect)
+{
+    if (!m_importedBounds) return;
+    const auto& bounds = *m_importedBounds;
+    const float radius = glm::length(bounds.boxMax - bounds.boxMin) * 0.5f;
+    const float halfY = glm::radians(22.5f);
+    const float halfX = std::atan(std::tan(halfY) * std::max(aspect, 0.01f));
+    const float distance = radius * 1.05f / std::sin(std::min(halfX, halfY));
+    m_suggestedCameraTarget = bounds.center;
+    m_suggestedCameraPos = bounds.center + glm::normalize(glm::vec3(0.6f,0.35f,1.0f)) * distance;
+    m_suggestedFarPlane = std::max(m_suggestedFarPlane, distance + radius * 3.0f);
+    m_directionalLight.cascadeMaxDistance = m_suggestedFarPlane;
+}
+
+void Scene::useImportedProbe()
+{
+    if (m_importedBounds) setReflectionProbe(*m_importedBounds);
+}
+
 
 void Scene::loadBenchmarkScene(std::size_t objectCount)
 {

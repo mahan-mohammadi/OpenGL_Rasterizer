@@ -48,7 +48,8 @@ Renderer::Renderer(
       m_pointShadowMaps{PointShadowMap(512), PointShadowMap(512), PointShadowMap(512), PointShadowMap(512)},
       m_postProcessor(width, height),
       m_ibl(assetDirectory + "/shaders/"),
-      m_ssao(assetDirectory)
+      m_ssao(assetDirectory),
+      m_screenReflections(assetDirectory)
 {
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);
@@ -100,7 +101,7 @@ bool Renderer::validatePipeline(const RenderConfig& config, std::string* outRepo
     std::string reason;
 
     if (!m_sceneShader.isValid() || !m_depthShader.isValid() || !m_pointDepthShader.isValid() ||
-        !m_ssao.valid() || !m_outlineShader.isValid() || !m_blurShader.isValid() || !m_postShader.isValid() || !m_fxaaShader.isValid())
+        !m_ssao.valid() || (config.enableDedicatedSSR && !m_screenReflections.valid()) || !m_outlineShader.isValid() || !m_blurShader.isValid() || !m_postShader.isValid() || !m_fxaaShader.isValid())
     {
         if (outReport)
             *outReport = "One or more renderer shader programs are invalid";
@@ -203,9 +204,11 @@ void Renderer::render(
     const bool hasGpuQuery = m_gpuTimerSupported && static_cast<bool>(m_gpuQueries[m_queryWriteIndex]);
     if (hasGpuQuery)
         glBeginQuery(GL_TIME_ELAPSED, m_gpuQueries[m_queryWriteIndex].get());
+    m_gpuProfiler.begin(safeConfig.profileGPU);
+    m_stats.gpuPasses = m_gpuProfiler.result();
 
     const float aspect = static_cast<float>(viewportWidth) / static_cast<float>(viewportHeight);
-    constexpr float nearPlane = 0.1f;
+    const float nearPlane = scene.suggestedNearPlane();
     const glm::mat4 projection = camera.getProjectionMatrix(aspect, nearPlane, scene.suggestedFarPlane());
     const glm::mat4 view = camera.getViewMatrix();
     const glm::mat4 cameraVP = projection * view;
@@ -246,6 +249,7 @@ void Renderer::render(
             std::chrono::duration<double, std::milli>(Clock::now() - pointShadowStart).count();
     }
     m_stats.drawCalls += m_stats.shadowItems;
+    m_gpuProfiler.endPass(GpuProfiler::Shadows);
 
     if (m_lastScene != &scene) m_probeValid = false;
     m_lastScene = &scene;
@@ -317,7 +321,8 @@ void Renderer::render(
     m_ssaoActive = (safeConfig.enableSSAO || safeConfig.debugView == DebugViewMode::AmbientOcclusion)
         && !safeConfig.enableWireframe && (safeConfig.debugView == DebugViewMode::None || safeConfig.debugView == DebugViewMode::AmbientOcclusion);
     if (m_ssaoActive) {
-        m_ssao.resize(viewportWidth, viewportHeight);
+        m_ssao.resize(std::max(1,(viewportWidth*safeConfig.ssaoPercent+99)/100),
+                      std::max(1,(viewportHeight*safeConfig.ssaoPercent+99)/100));
         m_ssao.beginGeometry(view, projection);
         const Shader& shader = m_ssao.geometryShader();
         for (auto idx : m_opaqueIndices) {
@@ -326,12 +331,40 @@ void Renderer::render(
             shader.setMat3("uNormalMatrix", item.normalMatrix);
             drawItem(item, shader, false);
         }
-        m_ssao.evaluate(projection, safeConfig.ssaoRadius, safeConfig.ssaoStrength);
+        m_ssao.evaluate(projection, safeConfig.ssaoRadius, safeConfig.ssaoStrength, safeConfig.ssaoSamples);
         m_stats.drawCalls += m_opaqueIndices.size() + 2;
     }
+    m_gpuProfiler.endPass(GpuProfiler::SSAO);
     captureProbe(scene, safeConfig, viewportWidth, viewportHeight);
+    m_gpuProfiler.endPass(GpuProfiler::Probes);
     capturePlanar(scene, view, projection, safeConfig, viewportWidth, viewportHeight);
+    m_gpuProfiler.endPass(GpuProfiler::Planar);
     m_postProcessor.beginScenePass();
+    const bool dedicatedSSR = safeConfig.enableDedicatedSSR && !safeConfig.enableWireframe &&
+        !safeConfig.enableOutlines && safeConfig.shadingMode == ShadingMode::PBR &&
+        safeConfig.debugView == DebugViewMode::None && !m_opaqueIndices.empty();
+    m_ssrWriting = dedicatedSSR && m_screenReflections.beginGeometry(
+        m_postProcessor.sceneFramebuffer(), m_postProcessor.width(), m_postProcessor.height());
+    const bool dedicatedActive = m_ssrWriting;
+    const auto& prevReflection = m_previousReflectionConfig;
+    const bool reflectionSettingsChanged =
+        prevReflection.ssrSteps != safeConfig.ssrSteps ||
+        prevReflection.enablePlanar != safeConfig.enablePlanar ||
+        prevReflection.planarPercent != safeConfig.planarPercent ||
+        prevReflection.enableProbes != safeConfig.enableProbes ||
+        prevReflection.probeSize != safeConfig.probeSize ||
+        prevReflection.iblIntensity != safeConfig.iblIntensity ||
+        prevReflection.enableSkybox != safeConfig.enableSkybox ||
+        prevReflection.enableSSAO != safeConfig.enableSSAO ||
+        prevReflection.ssaoPercent != safeConfig.ssaoPercent ||
+        prevReflection.ssaoSamples != safeConfig.ssaoSamples ||
+        prevReflection.ssaoRadius != safeConfig.ssaoRadius ||
+        prevReflection.ssaoStrength != safeConfig.ssaoStrength ||
+        prevReflection.enablePCSS != safeConfig.enablePCSS ||
+        prevReflection.shadowLightAngle != safeConfig.shadowLightAngle;
+    if (!dedicatedActive || sceneOrVersionChanged || reflectionSettingsChanged || !safeConfig.enableTemporalSSR)
+        m_screenReflections.invalidateHistory();
+    m_previousReflectionConfig = safeConfig;
 
     if (safeConfig.enableWireframe)
         glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
@@ -345,6 +378,10 @@ void Renderer::render(
         m_stats.drawCalls += m_opaqueIndices.size();
     }
 
+    if (m_ssrWriting) {
+        m_screenReflections.endGeometry(m_postProcessor.sceneFramebuffer());
+        m_ssrWriting = false;
+    }
     if (safeConfig.enableWireframe)
         glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 
@@ -360,10 +397,22 @@ void Renderer::render(
         ++m_stats.drawCalls;
     }
 
+    m_gpuProfiler.endPass(GpuProfiler::Opaque);
     // Re-shade only potentially glossy opaque items against the immutable
     // first-pass HDR snapshot. The original depth buffer rejects hidden surfaces.
     m_reflectionIndices.clear();
-    if (safeConfig.enableSSR && !safeConfig.enableWireframe &&
+    if (dedicatedActive) {
+        captureOpticalBackground();
+        ++m_stats.ssrCopies;
+        m_stats.hizPasses = m_screenReflections.evaluate(m_postProcessor.sceneFramebuffer(),
+            m_transmissionColor.get(), m_transmissionDepth.get(), projection, view,
+            safeConfig.ssrSteps, safeConfig.bloomThreshold, safeConfig.enableTemporalSSR);
+        m_stats.dedicatedSSR = m_stats.hizPasses > 0;
+        m_stats.temporalSSR = m_screenReflections.temporalActive();
+        m_stats.ssrHistory = m_screenReflections.historyReused();
+        if (m_stats.dedicatedSSR) m_stats.drawCalls += m_stats.hizPasses + 2 + (m_stats.temporalSSR ? 1 : 0);
+    }
+    if (!dedicatedActive && safeConfig.enableSSR && !safeConfig.enableWireframe &&
         safeConfig.shadingMode == ShadingMode::PBR && safeConfig.debugView == DebugViewMode::None)
     {
         for (auto idx : m_opaqueIndices)
@@ -381,6 +430,7 @@ void Renderer::render(
         }
     }
 
+    m_gpuProfiler.endPass(GpuProfiler::SSR);
     m_transmissionActive = safeConfig.enableTransmission && !safeConfig.enableWireframe &&
         safeConfig.shadingMode == ShadingMode::PBR && safeConfig.debugView == DebugViewMode::None &&
         std::any_of(m_transparentIndices.begin(), m_transparentIndices.end(), [&](std::size_t i) {
@@ -409,6 +459,7 @@ void Renderer::render(
 
     m_stats.scenePassMs = std::chrono::duration<double, std::milli>(Clock::now() - sceneStart).count();
 
+    m_gpuProfiler.endPass(GpuProfiler::Transparency);
     const auto postStart = Clock::now();
     m_postProcessor.endScenePassAndRender(
         safeConfig,
@@ -424,6 +475,7 @@ void Renderer::render(
     if (safeConfig.enableFXAA && safeConfig.debugView == DebugViewMode::None)
         ++m_stats.drawCalls;
     m_stats.postPassMs = std::chrono::duration<double, std::milli>(Clock::now() - postStart).count();
+    m_gpuProfiler.endPass(GpuProfiler::Post);
 
     if (hasGpuQuery)
     {
@@ -696,7 +748,7 @@ void Renderer::captureProbe(const Scene& scene, const RenderConfig& config, int 
     glDrawBuffer(GL_COLOR_ATTACHMENT0);
     const std::array<glm::vec3,6> dirs{{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}}};
     const std::array<glm::vec3,6> ups{{{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}}};
-    const glm::mat4 proj = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, scene.suggestedFarPlane());
+    const glm::mat4 proj = glm::perspective(glm::radians(90.0f), 1.0f, scene.suggestedNearPlane(), scene.suggestedFarPlane());
     RenderConfig capture = config; capture.enableOutlines = false;
     m_probeCapturing = true;
     m_planarActive = false; // previous frame's planar texture must not enter the capture
@@ -894,6 +946,7 @@ void Renderer::renderGeometryPass(
     m_sceneShader.setInt("uUseTransmission", transparentPass && m_transmissionActive ? 1 : 0);
     m_sceneShader.setMat4("uTransmissionVP", projection * view);
     m_sceneShader.setInt("uUseSSR", reflectionPass ? 1 : 0);
+    m_sceneShader.setInt("uDedicatedSSR", m_ssrWriting ? 1 : 0);
     m_sceneShader.setInt("uSSRSteps", config.ssrSteps);
     const bool planarPass = m_planarActive && !m_planarCapturing && !transparentPass && !reflectionPass;
     m_sceneShader.setInt("uCaptureClip", m_planarCapturing ? 1 : 0);
@@ -942,7 +995,7 @@ void Renderer::renderGeometryPass(
     {
         const RenderItem& item = items[idx];
         // The approximation evaluates only the entry surface of closed glass.
-        const bool twoSided = transparentPass && item.material.doubleSided &&
+        const bool twoSided = item.material.doubleSided &&
             !(m_transmissionActive && item.material.isTransmissive());
         if (twoSided) glDisable(GL_CULL_FACE);
 
@@ -1069,6 +1122,15 @@ void Renderer::applyMaterial(const Shader& shader, const MaterialParams& mat)
     shader.setVec3("uAttenuationColor", mat.attenuationColor);
     shader.setFloat("uAttenuationDistance", mat.attenuationDistance);
     shader.setFloat("uDispersion", mat.dispersion);
+    shader.setFloat("uClearcoat", mat.clearcoat);
+    shader.setFloat("uClearcoatRoughness", mat.clearcoatRoughness);
+    shader.setFloat("uAnisotropy", mat.anisotropy);
+    shader.setFloat("uAnisotropyRotation", mat.anisotropyRotation);
+    shader.setVec3("uSheenColor", mat.sheenColor);
+    shader.setFloat("uSheenRoughness", mat.sheenRoughness);
+    shader.setFloat("uIridescence", mat.iridescence);
+    shader.setFloat("uIridescenceIOR", mat.iridescenceIOR);
+    shader.setFloat("uIridescenceThickness", mat.iridescenceThickness);
 }
 
 void Renderer::drawItem(const RenderItem& item, const Shader& shader, bool bindTextures)

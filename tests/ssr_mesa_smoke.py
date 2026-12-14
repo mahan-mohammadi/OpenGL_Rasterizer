@@ -177,3 +177,157 @@ for rough in (0,.25,.5,.75,1):
  assert all(abs(pixel[i]-v)<.02 for i,v in enumerate((2,.5,.25,1))),list(pixel)
 assert err()==0
 print('GGX probe filtering preserves constant HDR radiance at all five roughness levels: PASS')
+
+# Dedicated raster SSR: real reduction passes (including odd-size padding),
+# trace radiance/confidence, and replacement of only the fallback specular.
+import math
+fullscreen=(root/'fullscreen.vert').read_text()
+reduce_p=program(fullscreen,(root/'ssr_hiz.frag').read_text())
+trace_p=program(fullscreen,(root/'ssr_trace.frag').read_text())
+compose_p=program(fullscreen,(root/'ssr_composite.frag').read_text())
+w,h=33,35; pw,ph=64,64; levels=7
+textures=(U*8)();gentex(8,textures)
+def upload(index,width,height,values=None,fmt=0x881A,level=0):
+ at(0x84C0);bt(0x0DE1,textures[index]);channels=1 if fmt==0x822E else 4
+ values=(F*(width*height*channels))(*values) if values is not None else None
+ tex(0x0DE1,level,fmt,width,height,0,0x1903 if channels==1 else 0x1908,0x1406,values)
+ tp(0x0DE1,0x2801,0x2600);tp(0x0DE1,0x2800,0x2600);tp(0x0DE1,0x2802,0x812F);tp(0x0DE1,0x2803,0x812F)
+def unit(i,index):at(0x84C0+i);bt(0x0DE1,textures[index])
+def depth_at(z):return (-A+B/z)*.5+.5
+# Receiver near left of center, normal chosen to reflect into a red far plane.
+rx,ry=13,17
+u=((rx+.5)/w*2-1); v=((ry+.5)/h*2-1)
+def norm(p):
+ l=math.sqrt(sum(x*x for x in p));return tuple(x/l for x in p)
+incoming=norm((u,v,-1)); outgoing=norm((.65,0,-1)); receiver=norm(tuple(a-b for a,b in zip(outgoing,incoming)))
+# Choose the hemisphere facing the eye.
+if sum(a*b for a,b in zip(receiver,incoming))>0:receiver=tuple(-x for x in receiver)
+def is_receiver(x,y):return abs(x-rx)<=1 and abs(y-ry)<=1
+upload(0,w,h,[depth_at(2 if is_receiver(x,y) else 5) for y in range(h) for x in range(w)],0x822E)
+upload(1,w,h,[c for y in range(h) for x in range(w) for c in ((*receiver,.08) if is_receiver(x,y) else (0,0,1,-.3))])
+upload(2,w,h,[c for y in range(h) for x in range(w) for c in ((.1,.5,.1,1) if is_receiver(x,y) else (2,0,0,1))]);unit(0,2);mip(0x0DE1);tp(0x0DE1,0x2801,0x2703)
+for i in range(levels):upload(3,max(1,pw>>i),max(1,ph>>i),fmt=0x822E,level=i)
+unit(0,3);tp(0x0DE1,0x813D,levels-1);tp(0x0DE1,0x2801,0x2700)
+upload(4,pw,ph,fmt=0x822E);upload(5,(w+1)//2,(h+1)//2)
+upload(6,w,h,[0,.4,0,0]*(w*h));upload(7,w,h,[.5,.5,.5,0]*(w*h))
+work=U();genfb(1,C.byref(work));bindfb(0x8D40,work.value)
+ft(0x8D40,0x8CE0,0x0DE1,textures[4],0);assert status(0x8D40)==0x8CD5
+use(reduce_p);ui(loc(reduce_p,b'uSource'),0)
+for level in range(levels):
+ lw,lh=max(1,pw>>level),max(1,ph>>level);vp(0,0,lw,lh);unit(0,0 if level==0 else 3);ui(loc(reduce_p,b'uLevel'),level-1);draw(4,0,3)
+ if level==0:
+  px=F();rp(w,h,1,1,0x1903,0x1406,C.byref(px));assert abs(px.value-1)<1e-6
+ if level==levels-1:
+  px=F();rp(0,0,1,1,0x1903,0x1406,C.byref(px));assert abs(px.value-depth_at(2))<1e-5,px.value
+ unit(0,3);copy(0x0DE1,level,0,0,0,0,lw,lh)
+assert err()==0
+print('Dedicated Hi-Z: conservative min reduction and odd-size sky padding: PASS')
+# Inverse projection, column-major, matching the test's perspective matrix.
+inv=(F*16)(1,0,0,0,0,1,0,0,0,0,0,1/B,0,0,-1,A/B)
+ft(0x8D40,0x8CE0,0x0DE1,textures[5],0);assert status(0x8D40)==0x8CD5
+vp(0,0,(w+1)//2,(h+1)//2);use(trace_p)
+for i,name in enumerate((b'uDepth',b'uNormal',b'uHDR',b'uHiZ')):unit(i,i);ui(loc(trace_p,name),i)
+um(loc(trace_p,b'uProjection'),1,0,proj);um(loc(trace_p,b'uInvProjection'),1,0,inv);ui(loc(trace_p,b'uMaxLevel'),levels-1);ui(loc(trace_p,b'uSteps'),32)
+draw(4,0,3);px=(F*4)();rp(rx//2,ry//2,1,1,0x1908,0x1406,px);print('Dedicated trace receiver:',list(px));assert px[0]>.3 and px[3]>.3
+rp(0,0,1,1,0x1908,0x1406,px);assert all(abs(x)<1e-5 for x in px),list(px)
+assert err()==0
+print('Dedicated trace: valid HDR hit and excluded planar/rough receiver: PASS')
+# Compose into independent MRTs, not any of the sampled textures.
+outputs=(U*2)();gentex(2,outputs)
+for i in range(2):
+ at(0x84C0);bt(0x0DE1,outputs[i]);tex(0x0DE1,0,0x881A,w,h,0,0x1908,0x1406,None);ft(0x8D40,0x8CE0+i,0x0DE1,outputs[i],0)
+draw_buffers=fn(G,'glDrawBuffers',None,[I,P]);draw_buffers(2,(U*2)(0x8CE0,0x8CE1));assert status(0x8D40)==0x8CD5
+use(compose_p);vp(0,0,w,h)
+for i,(name,index) in enumerate(zip((b'uHDR',b'uDepth',b'uNormal',b'uFallback',b'uFactor',b'uReflection'),(2,0,1,6,7,5))):unit(i,index);ui(loc(compose_p,name),i)
+um(loc(compose_p,b'uProjection'),1,0,proj);uf(loc(compose_p,b'uBloomThreshold'),.1);draw(4,0,3)
+rp(rx,ry,1,1,0x1908,0x1406,px);print('Dedicated composite receiver:',list(px));assert px[0]>.2 and px[1]<.5 and abs(px[2]-.1)<.01
+rp(0,0,1,1,0x1908,0x1406,px);assert abs(px[0]-2)<.01 and px[1]<.01
+assert err()==0
+print('Dedicated composite: replacement, preserved direct color and planar exclusion: PASS')
+
+# Temporal pass: use independent HDR history and geometry outputs, as the
+# production ping-pong pass does. A flat receiver makes expected blending exact.
+temporal_p=program(fullscreen,(root/'ssr_temporal.frag').read_text())
+w,h=9,9; hw,hh=5,5
+upload(0,w,h,[depth_at(2)]*(w*h),0x822E)
+upload(1,w,h,[0,0,1,.4]*(w*h))
+current_values=[.4,.2,.1,.5]*(hw*hh)
+# A compatible neighbor widens the local envelope to admit valid history.
+current_values[4*(2*hw+3):4*(2*hw+3)+4]=[.8,.4,.2,.5]
+upload(5,hw,hh,current_values)
+upload(6,hw,hh,[.7,.35,.175,.5]*(hw*hh))
+upload(7,hw,hh,[0,0,2,.4]*(hw*hh))
+for i in range(2):
+ at(0x84C0);bt(0x0DE1,outputs[i]);tex(0x0DE1,0,0x881A,hw,hh,0,0x1908,0x1406,None)
+assert status(0x8D40)==0x8CD5
+vp(0,0,hw,hh);use(temporal_p)
+for i,(name,index) in enumerate(zip((b'uCurrent',b'uDepth',b'uNormal',b'uHistory',b'uHistoryGeometry'),(5,0,1,6,7))):unit(i,index);ui(loc(temporal_p,name),i)
+for name,mat in [(b'uInvProjection',inv),(b'uInvView',ident),(b'uPrevView',ident),(b'uPrevProjection',proj)]:um(loc(temporal_p,name),1,0,mat)
+def temporal_sample(valid=1,x=2,y=2):
+ unit(0,5)
+ ui(loc(temporal_p,b'uHistoryValid'),valid);draw(4,0,3);rp(x,y,1,1,0x1908,0x1406,px);assert err()==0;return list(px)
+def close(a,b,t=.01):return all(abs(x-y)<t for x,y in zip(a,b))
+assert close(temporal_sample(0),[.4,.2,.1,.5])
+blend=temporal_sample();assert .55<blend[0]<.7,blend
+print('Temporal: cold start and valid history accumulation: PASS',blend)
+# Reject depth/normal/roughness mismatches, and reject missing current hits.
+for metadata in ([0,0,5,.4],[1,0,2,.4],[0,0,2,.1]):
+ upload(7,hw,hh,metadata*(hw*hh));unit(4,7)
+ assert close(temporal_sample(),[.4,.2,.1,.5])
+print('Temporal: disocclusion, normal and roughness rejection: PASS')
+upload(7,hw,hh,[0,0,2,.4]*(hw*hh));unit(4,7)
+upload(6,hw,hh,[50,50,50,.5]*(hw*hh));unit(3,6)
+clamped=temporal_sample();assert .4<clamped[0]<.8 and clamped[1]<=.4 and clamped[2]<=.2,clamped
+print('Temporal: HDR neighborhood clamp: PASS',clamped)
+miss=current_values[:];miss[4*(2*hw+2):4*(2*hw+2)+4]=[0,0,0,0]
+upload(5,hw,hh,miss);unit(0,5)
+assert close(temporal_sample(),[0,0,0,0])
+print('Temporal: current miss cannot resurrect stale reflection: PASS')
+# Translate the previous view so the receiver moves two full-res pixels.
+# Only the matching previous history location is valid.
+upload(5,hw,hh,current_values);unit(0,5)
+metadata=[0,0,5,.4]*(hw*hh);metadata[4*(2*hw+3):4*(2*hw+3)+4]=[0,0,2,.4]
+upload(7,hw,hh,metadata);unit(4,7)
+upload(6,hw,hh,[.7,.35,.175,.5]*(hw*hh));unit(3,6)
+translated=(F*16)(1,0,0,0,0,1,0,0,0,0,1,0,8/9,0,0,1)
+um(loc(temporal_p,b'uPrevView'),1,0,translated)
+reproj=temporal_sample();assert reproj[0]>.5,reproj
+print('Temporal: translated-camera history lookup: PASS',reproj)
+
+# Advanced material functions from the production shader, evaluated into HDR.
+material_body=frag[frag.index('float distributionGGX('):frag.index('vec3 evalToon(')]
+material_p=program(vs,'''#version 330 core
+out vec4 FragColor;
+const float PI=3.141592653589793;
+const vec3 vTangent=vec3(1,0,0),vBitangent=vec3(0,1,0);
+uniform float uClearcoat,uClearcoatRoughness,uAnisotropy,uAnisotropyRotation,uSheenRoughness;
+uniform float uIridescence,uIridescenceIOR,uIridescenceThickness;
+uniform vec3 uSheenColor,testV,testL;
+'''+material_body+'''
+void main(){FragColor=vec4(evalPBR(vec3(0,0,1),normalize(testV),normalize(testL),vec3(1),vec3(.3),.4,.4,vec3(.15),0),1);}
+''')
+bindfb(0x8D40,fb.value);draw_buffers(1,(U*1)(0x8CE0));vp(0,0,64,64);use(material_p)
+def matfloat(name,val):uf(loc(material_p,name.encode()),val)
+def matvec(name,val):u3(loc(material_p,name.encode()),*val)
+def matsample():
+ draw(4,0,3);p=(F*4)();rp(32,32,1,1,0x1908,0x1406,p);assert err()==0 and all(math.isfinite(x) and x>=0 for x in p),list(p);return list(p)
+matvec('testV',(0,0,1));matvec('testL',(.25,0,1));matfloat('uClearcoatRoughness',.2);matfloat('uSheenRoughness',.5)
+base=matsample();matfloat('uClearcoat',1);coated=matsample();assert abs(coated[0]-base[0])>.001,(base,coated)
+matfloat('uClearcoat',0);assert close(matsample(),base)
+matfloat('uAnisotropy',.85);aniso=matsample();matfloat('uAnisotropyRotation',math.pi/2);rot=matsample();assert abs(aniso[0]-rot[0])>.002,(aniso,rot)
+matfloat('uAnisotropy',0);matvec('testV',(.97,0,.25));matvec('testL',(.97,0,.25));base=matsample();matvec('uSheenColor',(.1,.2,.9));sheen=matsample();assert sheen[2]>sheen[0] and abs(sheen[2]-base[2])>.002,(base,sheen)
+matvec('uSheenColor',(0,0,0));matvec('testV',(0,0,1));matvec('testL',(.1,0,1));matfloat('uIridescence',1);matfloat('uIridescenceIOR',1.3);matfloat('uIridescenceThickness',380);film=matsample();matfloat('uIridescenceThickness',500);film2=matsample();assert max(abs(a-b) for a,b in zip(film,film2))>.002,(film,film2)
+print('Advanced materials: coat toggle, anisotropy rotation, colored sheen, thin-film thickness: PASS')
+# SSAO shader pair, odd-sized geometry and a flat surface; no occluding kernel samples.
+ao_p=program(fullscreen,(root/'ssao.frag').read_text());ao_blur=program(fullscreen,(root/'ssao_blur.frag').read_text())
+w,h=17,19;upload(0,w,h,[depth_at(2)]*(w*h),0x822E);upload(1,w,h,[0,0,1,2]*(w*h));upload(2,(w+1)//2,(h+1)//2);upload(3,(w+1)//2,(h+1)//2)
+bindfb(0x8D40,work.value);ft(0x8D40,0x8CE1,0x0DE1,0,0);draw_buffers(1,(U*1)(0x8CE0));ft(0x8D40,0x8CE0,0x0DE1,textures[2],0);assert status(0x8D40)==0x8CD5
+vp(0,0,(w+1)//2,(h+1)//2);use(ao_p);unit(0,0);unit(1,1);ui(loc(ao_p,b'uDepth'),0);ui(loc(ao_p,b'uNormal'),1);um(loc(ao_p,b'uProjection'),1,0,proj);um(loc(ao_p,b'uInvProjection'),1,0,inv);uf(loc(ao_p,b'uRadius'),.6);uf(loc(ao_p,b'uStrength'),1)
+for i in range(16):u3(loc(ao_p,f'uKernel[{i}]'.encode()),.1,0,.5)
+for count in (4,8,12,16):
+ ui(loc(ao_p,b'uSamples'),count);draw(4,0,3);p=(F*4)();rp(4,4,1,1,0x1908,0x1406,p);assert p[0]>.99,p[0]
+ft(0x8D40,0x8CE0,0x0DE1,textures[3],0);use(ao_blur);unit(0,2);unit(1,1);ui(loc(ao_blur,b'uAO'),0);ui(loc(ao_blur,b'uNormal'),1)
+for radius in (1,2):
+ ui(loc(ao_blur,b'uFilterRadius'),radius);draw(4,0,3);p=(F*4)();rp(4,4,1,1,0x1908,0x1406,p);assert p[0]>.99,p[0]
+assert err()==0
+print('SSAO: odd-size targets, 4/8/12/16 samples and 3x3/5x5 bilateral filters: PASS')

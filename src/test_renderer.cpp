@@ -183,6 +183,14 @@ int main()
             // Valid model with missing texture files falls back gracefully
             writeObjWithMissingTexture(tempDir);
             Model fallbackModel((tempDir / "missing_tex.obj").string());
+            require(!fallbackModel.parts().empty(), "Imported mesh parts retained");
+            Scene imported;
+            imported.loadModel((tempDir / "missing_tex.obj").string());
+            require(imported.items().size() == fallbackModel.parts().size(), "One render item per imported mesh");
+            imported.configureImportedView(0.5f);
+            require(imported.suggestedFarPlane() > imported.suggestedNearPlane(), "Imported camera clipping range valid");
+            imported.useImportedProbe();
+            require(imported.reflectionProbe().has_value(), "Imported probe bounds created");
 
             // Missing optional HDR env path falls back to procedural IBL
             Renderer fallbackRenderer(width, height, assetDir, (tempDir / "missing_env.hdr").string());
@@ -250,6 +258,32 @@ int main()
             require(renderer.validatePipeline(aoCfg, &report), "SSAO pipeline validates after resize");
             require(glGetError() == GL_NO_ERROR, "SSAO rendering has no GL errors");
             std::cout << "[PASS] SSAO render, inspection and resize\n";
+
+            // M10.3-M10.5: budgets, material showcase and timestamp integration.
+            {
+                RenderConfig quality = config;
+                require(quality.applyQualityPreset("low"), "Low quality preset recognized");
+                require(quality.ssaoPercent == 50 && quality.ssaoSamples == 8 && quality.ssrSteps == 8,
+                        "Low preset sets work budgets");
+                require(quality.enableSSAO == config.enableSSAO, "Quality does not enable effects");
+                quality.profileGPU = true;
+                quality.enableSSAO = true;
+                quality.applyStylePreset(ShadingMode::PBR);
+                require(quality.profileGPU && quality.ssaoPercent == 50 && quality.ssaoSamples == 8,
+                        "Quality budgets and profiling survive style switch");
+                Scene materials; materials.loadAdvancedMaterialLab();
+                require(materials.items().size() == 17, "Advanced lab has four material pairs");
+                Camera materialCamera(glm::vec3(0,0,5));
+                materialCamera.lookAt(materials.suggestedCameraPosition(),materials.suggestedCameraTarget());
+                for(int i=0;i<5;++i) {
+                    renderer.render(materials,materialCamera,quality,width-1,height-1);
+                    glFinish();
+                }
+                GLint bits=0; glGetQueryiv(GL_TIMESTAMP,GL_QUERY_COUNTER_BITS,&bits);
+                if(bits>0) require(renderer.lastStats().gpuPasses.valid,"Completed timestamp profile available");
+                require(glGetError()==GL_NO_ERROR,"Advanced materials, reduced SSAO and profiling render cleanly");
+                std::cout << "[PASS] Advanced Material Lab, quality budgets and GPU profiling\n";
+            }
 
             RenderConfig aaCfg = config;
             aaCfg.enableFXAA = true;
@@ -522,6 +556,38 @@ int main()
                 require(renderer.lastStats().probeActive && renderer.lastStats().planarCaptures == 1 &&
                         renderer.lastStats().probeFaces == 0 && glGetError() == GL_NO_ERROR,
                         "Planar and cached probe coexist");
+                cfg.enableDedicatedSSR = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().dedicatedSSR && renderer.lastStats().hizPasses > 1 &&
+                        renderer.lastStats().ssrCopies == 1 && renderer.lastStats().ssrDraws == 0 &&
+                        renderer.lastStats().probeFaces == 0 && renderer.lastStats().planarCaptures == 1 &&
+                        glGetError() == GL_NO_ERROR, "Dedicated SSR coexists with planar and cached probe without re-shading");
+                renderer.render(reflection, camera, cfg, width / 2 + 1, height / 2 + 1);
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().dedicatedSSR && renderer.validatePipeline(cfg) &&
+                        glGetError() == GL_NO_ERROR, "Dedicated SSR survives odd-size resize");
+                cfg.enableTemporalSSR = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().temporalSSR && !renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR cold start");
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().temporalSSR && renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR history available on next frame");
+                renderer.render(reflection, camera, cfg, width / 2 + 1, height / 2 + 1);
+                require(renderer.lastStats().temporalSSR && !renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR resets on resize");
+                renderer.render(reflection, camera, cfg, width, height);
+                renderer.render(reflection, camera, cfg, width, height);
+                reflection.markShadowsDirty();
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().temporalSSR && !renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR resets on scene revision");
+                cfg.enableTemporalSSR = false;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().dedicatedSSR && !renderer.lastStats().temporalSSR &&
+                        !renderer.lastStats().ssrHistory && glGetError() == GL_NO_ERROR,
+                        "Temporal SSR optional; dedicated path retained");
+                cfg.enableDedicatedSSR = false;
                 cfg.enableSSR = true;
                 Scene optics;
                 optics.loadOpticsLab();

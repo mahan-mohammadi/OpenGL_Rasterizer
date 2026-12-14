@@ -88,6 +88,7 @@ public:
     Scene() = default;
 
     void clear();
+    void replaceWith(Scene&& replacement);
     void loadDefaultDemo();
     void loadShowcaseRealistic();
     void loadShowcaseStylized();
@@ -96,7 +97,10 @@ public:
     void loadAncientTemple();
     void loadOpticsLab();
     void loadReflectionLab();
+    void loadAdvancedMaterialLab();
     void loadModel(const std::string& path);
+    void configureImportedView(float aspect);
+    void useImportedProbe();
     void loadBenchmarkScene(std::size_t objectCount);
 
     void update(float elapsedTime, ThreadPool* threadPool = nullptr);
@@ -118,6 +122,7 @@ public:
     const glm::vec3& suggestedCameraPosition() const;
     const glm::vec3& suggestedCameraTarget() const;
     float suggestedFarPlane() const;
+    float suggestedNearPlane() const { return m_suggestedNearPlane; }
 
 private:
     void addDefaultPointLights(const glm::vec3& center, float scale);
@@ -133,5 +138,7 @@ private:
     glm::vec3 m_suggestedCameraPos{0.0f, 0.0f, 5.0f};
     glm::vec3 m_suggestedCameraTarget{0.0f, 0.0f, 0.0f};
     float m_suggestedFarPlane = 200.0f;
+    float m_suggestedNearPlane = 0.1f;
+    std::optional<ReflectionProbe> m_importedBounds;
     std::uint64_t m_shadowVersion = 1;
 };

@@ -31,7 +31,7 @@ SSAO::SSAO(const std::string& assets)
     std::uniform_real_distribution<float> rand(0.0f, 1.0f);
     for (std::size_t i = 0; i < m_kernel.size(); ++i) {
         glm::vec3 v(rand(rng)*2-1, rand(rng)*2-1, rand(rng));
-        float t = float(i) / float(m_kernel.size()-1);
+        float t = float((i*5)%m_kernel.size()) / float(m_kernel.size()-1);
         m_kernel[i] = glm::normalize(v) * (0.1f + 0.9f*t*t);
     }
 }
@@ -65,7 +65,7 @@ void SSAO::beginGeometry(const glm::mat4& view, const glm::mat4& projection) {
     glClearBufferfv(GL_COLOR, 0, zero); glClear(GL_DEPTH_BUFFER_BIT);
     m_geometry.use(); m_geometry.setMat4("uView", view); m_geometry.setMat4("uProjection", projection);
 }
-void SSAO::evaluate(const glm::mat4& projection, float radius, float strength) {
+void SSAO::evaluate(const glm::mat4& projection, float radius, float strength, int samples) {
     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
     glViewport(0, 0, (m_width+1)/2, (m_height+1)/2);
     glBindVertexArray(m_vao.get());
@@ -73,11 +73,13 @@ void SSAO::evaluate(const glm::mat4& projection, float radius, float strength) {
     m_sample.use(); m_sample.setInt("uDepth", 0); m_sample.setInt("uNormal", 1);
     m_sample.setMat4("uProjection", projection); m_sample.setMat4("uInvProjection", glm::inverse(projection));
     m_sample.setFloat("uRadius", radius); m_sample.setFloat("uStrength", strength);
+    m_sample.setInt("uSamples", std::clamp(samples,4,16));
     for (std::size_t i=0; i<m_kernel.size(); ++i)
         m_sample.setVec3("uKernel[" + std::to_string(i) + "]", m_kernel[i]);
     bind(0,m_depth.get()); bind(1,m_normal.get()); glDrawArrays(GL_TRIANGLES,0,3);
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo[1].get());
     m_blur.use(); m_blur.setInt("uAO",0); m_blur.setInt("uNormal",1);
+    m_blur.setInt("uFilterRadius", samples <= 12 ? 1 : 2);
     bind(0,m_ao[0].get()); glDrawArrays(GL_TRIANGLES,0,3);
     bind(1,0); bind(0,0); glBindVertexArray(0);
     glBindFramebuffer(GL_FRAMEBUFFER,0); glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE);

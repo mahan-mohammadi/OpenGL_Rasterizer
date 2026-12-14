@@ -106,7 +106,7 @@ On supported NVIDIA hybrid systems, try `__NV_PRIME_RENDER_OFFLOAD=1 __GLX_VENDO
 
 ### HDR environments
 
-Download Radiance `.hdr` maps separately (for example from [Poly Haven](https://polyhaven.com/hdris), whose assets are CC0). OpenEXR is not currently supported. The following example uses [Studio Small 03](https://polyhaven.com/a/studio_small_03):
+Download Radiance `.hdr` maps separately (for example from [Poly Haven](https://polyhaven.com/hdris), whose assets are CC0). OpenEXR RGB environments are supported when the optional OpenEXR 3 dependency is enabled (M10.5). The following example uses [Studio Small 03](https://polyhaven.com/a/studio_small_03):
 
 ```sh
 mkdir -p assets/hdri
@@ -387,6 +387,50 @@ Design references: [Unity Reflection Probe](https://docs.unity3d.com/es/current/
 [three.js cubemap capture example](https://github.com/mrdoob/three.js/blob/dev/examples/webgl_materials_cubemap_render_to_mipmaps.html).
 
 
+### M10.2.5 — Dedicated half-resolution Hi-Z SSR (experimental)
+
+`--ssr-hiz` selects a separate raster-only path; `--ssr` retains the legacy
+forward re-shading path. The new path takes precedence when both are enabled.
+During the opaque pass three optional RGBA16F attachments record view-space
+normal/roughness, the existing AO-weighted indirect specular contribution and
+its BRDF factor. Planar receivers keep their exact reflection and are excluded
+from tracing. The opaque HDR/depth snapshot is captured after the skybox.
+A conservative minimum-depth hierarchy is built into a padded power-of-two
+R32F mip chain (sky depth outside the original viewport); each level is reduced
+through a scratch FBO to avoid texture feedback. The half-resolution trace
+walks projected cell boundaries, skips empty cells at coarse levels, descends
+to the original depth for candidate hits, and stores premultiplied HDR radiance
+and confidence. Normal-facing, thickness, silhouette and screen-edge checks
+reject unreliable hits. A 3x3 joint bilateral reconstruction uses full-resolution
+normal, depth and roughness to upsample. Composition subtracts only the weighted
+original indirect specular and adds the weighted screen-space BRDF contribution;
+direct lighting is not re-evaluated. Bloom is regenerated, then transmission
+captures the composed scene if needed.
+
+```bash
+./build/renderer --scene reflection --fixed-camera --ssr-hiz --ssr-steps 16 --fxaa --stats
+./build/renderer --scene reflection --fixed-camera --planar --probes --probe-size 256 --ssr-hiz --ssr-steps 16 --fxaa --stats
+```
+
+Telemetry: `Dedicated SSR: 1`, `HiZ passes` > 0, `SSR copies: 1`, `SSR draws: 0`
+(the last counter counts only legacy geometry draws). No extra geometry lighting
+pass. The Hi-Z step budget is four cell visits per `--ssr-steps` unit, capped
+at 256 visits. Disabled, Toon, wireframe, outline and debug paths do not allocate
+or use new frame targets until requested. On allocation/FBO failure the ordinary
+reflection fallback remains, or legacy SSR if explicitly enabled. The shaders
+are loaded at startup like other renderer shaders.
+
+Design references: [AMD FidelityFX SSSR](https://github.com/GPUOpen-Effects/FidelityFX-SSSR)
+and [McGuire and Mara, Efficient GPU Screen-Space Ray Tracing](https://jcgt.org/published/0003/04/04/).
+This is an original GLSL 3.3 raster approximation, not an SDK port: no stochastic
+sampling, temporal reprojection, tile classification, compute shaders or
+multi-layer depth. It only traces rays away from the camera. Half-resolution
+sampling can miss small surfaces; the conservative checks can suppress valid
+hits. Additional full-resolution MRTs and padded Hi-Z scratch storage use memory
+and bandwidth; speed improvement is not guaranteed. Mesa synthetic tests cover
+odd-size padding, min reduction, a known hit, planar exclusion and specular-only
+composition; full C++ and visual hardware tests remain pending.
+
 Reported M10.2 Reflection Lab measurements on Mesa Intel HD Graphics P530,
 1153 × 1254, 300 frames per run (before M10.2.1):
 
@@ -515,16 +559,226 @@ measurements or showcase screenshots are claimed yet.
 - [ ] M10: Advanced materials and screen-space optics
   - [x] M10.1: Screen-space transmission/refraction, absorption, approximate dispersion and Optics Lab implementation (full integration test pending)
   - [x] M10.2: Screen-space reflections and Reflection Lab (runtime benchmark reported; M10.2.1 refinement pending real-scene validation)
-  - [ ] M10.3: Advanced PBR material layers and asset import
-  - [ ] M10.4: SSAO optimization and quality presets
-  - [ ] M10.5: OpenEXR and per-pass profiling
+  - [x] M10.3: Clearcoat, anisotropic GGX, sheen, approximate RGB iridescence and supported Assimp material factors (integration validation pending)
+  - [x] M10.4: Scalable SSAO and quality budgets (hardware benchmarks pending)
+  - [x] M10.5: Optional OpenEXR RGB environment input and asynchronous GPU stage profiling (EXR and full application integration pending)
 - [ ] M11: Volumetric lighting, depth of field and atmospheric scattering
 - [ ] M12: Procedural worlds and specialized relativistic rendering experiments
 
 ## Known limitations
 
-SSAO has measurable GPU overhead and may exhibit self-occlusion or edge artifacts. FXAA can soften fine details and does not address temporal aliasing. PCSS is directional-only, uses bounded sampling and may show noise or cascade discontinuities; its full visual validation is pending. Legacy glass still uses alpha blending; the Optics Lab uses approximate screen-space transmission with no multilayer refraction or caustics. Crystal Cavern's emissive crystals are opaque. SSR is optional and limited to visible opaque geometry, with no temporal accumulation or multi-bounce reflections. OpenEXR and volumetric effects are not implemented. The engine is intentionally a forward OpenGL renderer rather than a full scene editor or physics engine.
+SSAO has measurable GPU overhead and may exhibit self-occlusion or edge artifacts. FXAA can soften fine details and does not address temporal aliasing. PCSS is directional-only, uses bounded sampling and may show noise or cascade discontinuities; its full visual validation is pending. Legacy glass still uses alpha blending; the Optics Lab uses approximate screen-space transmission with no multilayer refraction or caustics. Crystal Cavern's emissive crystals are opaque. SSR is optional and limited to visible opaque geometry, with optional receiver-history temporal stabilization but no multi-bounce reflections. The EXR loader requires OpenEXR 3 and standard full-resolution RGB channels. Volumetric effects are not implemented. The engine is intentionally a forward OpenGL renderer rather than a full scene editor or physics engine.
 
 ## Credits
 
 External libraries: GLFW, GLAD, GLM, Assimp and stb. Optional HDR environments: [Poly Haven](https://polyhaven.com/) (CC0). See the respective upstream projects for their licensing terms.
+
+### M10.2.6 — Temporal stabilization for dedicated SSR (experimental)
+
+`--ssr-temporal` enables the dedicated SSR path and a half-resolution temporal
+resolve before its existing bilateral reconstruction. The pass reprojects the
+receiver's reconstructed world position into the previous camera, checks stored
+world normal, eye depth and roughness, and clamps accepted history to compatible
+current 3x3 HDR radiance/confidence bounds. A current miss never inherits stale
+radiance. Motion and mirror-like roughness reduce the history weight. Two
+alternating pairs of RGBA16F textures store radiance/confidence and receiver
+metadata (octahedral world normal, linear depth, roughness). This adds one draw
+and 32 bytes per half-resolution pixel (about 11.1 MiB at 1153x1254), allocated
+only on first use or resize. No change to planar/probe paths or legacy SSR.
+
+```bash
+./build/renderer --scene reflection --planar --planar-percent 75 --probes --probe-size 256 --ssr-temporal --ssr-steps 16 --fxaa --stats
+```
+
+Telemetry: `Temporal SSR: 1` means the resolve ran, `SSR history: 1` means
+previous-frame history was available (not that every pixel accepted it).
+History resets on resize, scene/shadow revision, disabling the pass, major camera
+cuts, projection changes and relevant reflection/lighting settings. If the
+optional shader or history FBO fails, the current-frame dedicated path remains.
+
+Design reference: [AMD FidelityFX Reflection Denoiser](https://gpuopen.com/manuals/fidelityfx_sdk/techniques/denoiser/).
+This is an original conservative GLSL 3.3 surface-reprojection implementation,
+not the FidelityFX denoiser. No motion vectors, reflected-hit reprojection,
+stochastic sampling, variance-guided filtering or temporal supersampling yet.
+Moving geometry should invalidate the scene revision; otherwise depth/normal
+checks alone cannot fully prevent ghosting. Static deterministic reflections
+will not gain extra spatial detail from this pass. It targets flicker during
+camera movement, not the missing-geometry limitations of SSR. Keep planar and
+local probe fallbacks enabled for quality. Synthetic Mesa tests cover cold
+start, valid blending, disocclusion, normal/roughness rejection, HDR clamping,
+current misses and translated-camera reprojection. Full application and motion
+validation still required.
+
+
+## M10.3–M10.5 — Advanced materials, scalable quality and profiling
+
+### Advanced Material Lab
+
+```sh
+./build/renderer --scene materials --fixed-camera --fxaa --stats
+```
+
+Four columns compare unmodified materials (front row) with clearcoat, anisotropic
+GGX, Charlie-distribution sheen and RGB thin-film interference (back row).
+Clearcoat adds a separate dielectric reflection lobe, with Fresnel attenuation
+of the underlying base. Anisotropy uses a rotated tangent frame and correlated
+Smith visibility for direct light; environment sampling uses an approximate bent
+reflection direction. The sheen uses a Charlie distribution with approximate
+energy compensation and grazing-angle IBL. The thin film evaluates interference
+at three representative wavelengths using an effective dielectric substrate; it
+is not spectral rendering or a full complex-IOR conductor model. Materials default
+to the original base BRDF. Dedicated SSR replaces only the base specular lobe;
+anisotropic receivers use environment/probe/planar fallback in dedicated mode.
+
+Assimp imports clearcoat, sheen and anisotropy factors (including rotation when
+exposed by the installed version), and emissive intensity where available.
+Extension textures, a separate clearcoat normal, imported iridescence and full
+glTF extension conformance are not implemented. No extra texture units are used.
+
+### Quality budgets
+
+| Preset | SSAO geometry scale | AO samples | Planar scale | Probe face | SSR steps | Bloom levels |
+|---|---:|---:|---:|---:|---:|---:|
+| low | 50% | 8 | 50% | 64 | 8 | 3 |
+| medium | 75% | 12 | 75% | 128 | 16 | 4 |
+| high | 100% | 16 | 100% | 256 | 32 | 5 |
+| ultra | 100% | 16 | 100% | 256 | 64 | 6 |
+
+`--quality low|medium|high|ultra` selects budgets, not effects. Explicit flags
+such as `--ssao-percent 75`, `--ssao-samples 12`, `--planar-percent 100`,
+`--probe-size 256` and `--ssr-steps 32` override presets. SSAO uses an AO target
+half the geometry resolution on each axis, and 3x3 filtering at up to 12 samples
+or 5x5 above that. Reduced-resolution geometry and linear final upsampling can
+lose thin details; compare against 100% geometry at a fixed camera.
+
+```sh
+./build/renderer --scene reflection --fixed-camera --planar --probes \
+    --ssao --quality medium --fxaa --profile-gpu --stats --frames 300
+```
+
+### OpenEXR environment input
+
+Install OpenEXR 3 development files and rerun CMake; it is detected automatically.
+Use `-DRENDERER_ENABLE_OPENEXR=OFF` to build without it. Radiance HDR remains
+supported. The loader expects standard RGB channels, handles non-zero data-window
+origins and flips rows consistently with the Radiance loader. It sanitizes values
+for the existing half-float environment target. Arbitrary EXR channel layouts,
+deep images, multipart selection and chromaticity conversion are not provided.
+The existing warning/procedural-environment fallback remains in place on load errors.
+
+```sh
+cmake -S . -B build -DRENDERER_ENABLE_OPENEXR=ON
+cmake --build build -j
+./build/renderer --scene materials --env assets/hdri/studio_small_03_4k.exr --fxaa --stats
+```
+
+### Per-stage GPU timings
+
+`--profile-gpu --stats` prints timestamp intervals for shadows, SSAO, probe bake,
+planar capture, opaque rendering (including skybox), SSR, transparency (including
+transmission capture) and post-processing. Four query slots are used; if all are
+pending, the profiler skips a sample rather than blocking. Results refer to the
+latest completed profiled frame and need not match the total frame timer's sample.
+Intervals include commands between markers, not isolated shader timings or CPU
+wall time; cached/skipped passes may have near-zero intervals.
+
+### Validation
+
+```sh
+python3 tests/ssr_mesa_smoke.py
+cc -O0 -Iexternal/glad/include -c external/glad/src/gl.c -o /tmp/renderer-glad.o
+c++ -std=c++20 -Iexternal/glad/include -Isrc tests/gpu_profiler_smoke.cpp /tmp/renderer-glad.o -ldl -o /tmp/renderer-profiler-test
+MESA_GL_VERSION_OVERRIDE=3.3 /tmp/renderer-profiler-test
+./build/test_renderer
+```
+
+The Mesa EGL tests exercise the production shader functions, previous reflection
+paths, material toggles/rotation/color/thickness and SSAO sample/filter variants.
+The standalone C++ EGL profiler test checks real timestamp queries while the old
+elapsed query is active. The no-OpenEXR translation unit also compiles. Full C++
+configuration is blocked in the packaging environment by unavailable GLFW/GLM/
+Assimp/stb/OpenEXR development packages; the OpenEXR-enabled path, full integration,
+visual quality and hardware performance require local testing.
+
+References: [Filament material system](https://google.github.io/filament/Filament.html),
+[Khronos glTF PBR](https://www.khronos.org/gltf/pbr),
+[OpenEXR C++ documentation](https://openexr.com/en/latest/ReadingAndWritingImageFiles.html),
+[OpenGL timer queries](https://wikis.khronos.org/opengl/Timer_Query).
+
+## M10.6 — External scene integration (first stage)
+
+Imported static meshes now have individual render items, bounds and material
+classification; they participate in existing frustum culling and transparent
+sorting. Assimp pretransforms mesh vertices while retaining hierarchy rather
+than merging the whole scene by material. Imported cameras are framed using
+actual framebuffer aspect and scene bounds, with scale-aware clipping. Imported
+scenes use neutral directional light and IBL instead of colored demo lights.
+Explicit model loading fails loudly rather than silently displaying the demo.
+
+Supported glTF alpha MASK materials discard in the main, directional/point
+shadow and SSAO geometry shaders; BLEND materials enter the transparent pass.
+Transmission, IOR and volume thickness factors are imported when supported by
+the installed Assimp headers. Double-sided main shading honors the material.
+
+Download four real Khronos sample assets (license/credit files retained):
+
+```sh
+python3 tools/scene.py fetch
+python3 tools/scene.py run scenes/sponza.json
+python3 tools/scene.py run scenes/carconcept.json
+python3 tools/scene.py run scenes/antiquecamera.json
+python3 tools/scene.py run scenes/toycar.json
+```
+
+The launcher uses Python standard library JSON, invokes the executable directly,
+and accepts root-relative or absolute paths. Use `--dry-run` to inspect arguments.
+Config keys: `model`, optional `environment`, `quality`, `eye`, `target`,
+`sun_intensity`, `ibl_intensity`, `exposure`, and `flags`. Camera coordinates are
+in original model units. Direct CLI supports `--camera-eye X Y Z`,
+`--camera-target X Y Z`, `--sun-intensity N` and experimental `--auto-probe`.
+The latter creates one bounds-derived probe; it is not automatically suitable
+for every interior or reflective object. The imported asset checkout is ignored
+by Git. See each upstream model README for redistribution terms.
+
+Remaining: authored camera/light import, full glTF extension textures, LOD,
+asset browser, ImGui editor, per-object probe assignment, alpha-tested outlines,
+accurate triangle-level transparency sorting and real-scene visual validation.
+No external assets are bundled. Full C++ integration requires local dependencies.
+
+Tests: `python3 tests/test_scene_launcher.py`, `python3 tests/import_mask_mesa_smoke.py`,
+`python3 tests/ssr_mesa_smoke.py`, `./build/test_renderer`.
+References: https://github.com/KhronosGroup/glTF-Sample-Assets and
+https://github.com/assimp/assimp/blob/master/include/assimp/config.h.in.
+
+
+## M10.7 — Optional Dear ImGui scene editor
+
+The editor uses the official GLFW/OpenGL3 backends with GLSL 330. It is built only
+when requested, and is displayed only with `--ui`; non-UI benchmark runs retain
+ their original rendering path. Use a local Dear ImGui source checkout to avoid
+network downloads (v1.91.9 is the default fetched release).
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRENDERER_ENABLE_UI=ON
+cmake --build build -j
+./build/renderer --scene materials --ui --profile-gpu
+python3 tools/scene.py fetch Sponza CarConcept
+python3 tools/scene.py run scenes/sponza.json --ui
+python3 tools/scene.py run scenes/carconcept.json --ui
+```
+
+For an existing source checkout, append `-DIMGUI_DIR=/absolute/path/to/imgui`
+to the configure command. F10 switches between the editor and fly camera; F12
+captures the scene without UI. The editor offers model selection/loading,
+camera framing, exposure, sun intensity, IBL, rendering quality, SSAO,
+reflection modes, debug views and GPU timings. Model import failures retain the
+previous scene. Imported scene replacement increments the cache generation so
+shadow maps, probes and temporal SSR history are invalidated.
+
+The existing asset downloader can now fetch selected models without dropping
+other sparse-checkout entries. Authored cameras/lights, full glTF extension
+textures, LOD and persistent scene editing remain future work.
+
+Validation: Python scene-launcher tests and patch application checks pass.
+Full C++/ImGui runtime verification requires a machine with GLFW, GLM, Assimp,
+stb and Dear ImGui sources; external scene renders are not bundled.

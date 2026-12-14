@@ -27,6 +27,7 @@ public:
         GLuint aoTexture = 0
     ) const;
 
+    GLuint sceneFramebuffer() const { return m_hdrFbo; }
     int width() const { return m_width; }
     int height() const { return m_height; }
     bool validate(std::string* outReason = nullptr) const;

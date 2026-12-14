@@ -4,6 +4,7 @@
 #include "Shader.hpp"
 
 #include <assimp/Importer.hpp>
+#include <assimp/config.h>
 #include <assimp/GltfMaterial.h>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
@@ -12,6 +13,7 @@
 #include <stb_image.h>
 
 #include <algorithm>
+#include <cctype>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -50,6 +52,7 @@ Model::~Model()
 void Model::load(const std::string& path)
 {
     Assimp::Importer importer;
+    importer.SetPropertyBool(AI_CONFIG_PP_PTV_KEEP_HIERARCHY, true);
 
     const aiScene* scene = importer.ReadFile(
         path,
@@ -73,6 +76,9 @@ void Model::load(const std::string& path)
     }
 
     directory = std::filesystem::absolute(path).parent_path();
+    auto ext = std::filesystem::path(path).extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c){return static_cast<char>(std::tolower(c));});
+    m_isGltf = ext == ".gltf" || ext == ".glb";
 
     processNode(scene->mRootNode, scene);
 
@@ -115,6 +121,7 @@ std::unique_ptr<Mesh> Model::processMesh(
     std::vector<Texture> textures;
 
     vertices.reserve(mesh->mNumVertices);
+    glm::vec3 partMin(std::numeric_limits<float>::max()), partMax(-std::numeric_limits<float>::max());
 
     for (unsigned int i = 0; i < mesh->mNumVertices; ++i)
     {
@@ -126,6 +133,8 @@ std::unique_ptr<Mesh> Model::processMesh(
             mesh->mVertices[i].z
         };
 
+        partMin = glm::min(partMin, vertex.position);
+        partMax = glm::max(partMax, vertex.position);
         if (!m_hasBounds)
         {
             m_boundsMin = vertex.position;
@@ -272,12 +281,26 @@ std::unique_ptr<Mesh> Model::processMesh(
         appendTextures(textures, std::move(emissiveTextures));
 
         MaterialParams params;
+        if (m_isGltf) { params.albedo=glm::vec3(1); params.metallic=1; params.roughness=1; params.thickness=0; }
+#ifdef AI_MATKEY_TRANSMISSION_FACTOR
+        material->Get(AI_MATKEY_TRANSMISSION_FACTOR, params.transmission);
+        params.transmission = std::clamp(params.transmission, 0.0f, 1.0f);
+#endif
+#ifdef AI_MATKEY_REFRACTI
+        material->Get(AI_MATKEY_REFRACTI, params.ior);
+        params.ior = std::clamp(params.ior, 1.0f, 3.0f);
+#endif
+#ifdef AI_MATKEY_VOLUME_THICKNESS_FACTOR
+        material->Get(AI_MATKEY_VOLUME_THICKNESS_FACTOR, params.thickness);
+        params.thickness = std::max(0.0f, params.thickness);
+#endif
+
         aiColor4D colorFactor(1.0f, 1.0f, 1.0f, 1.0f);
         if (material->Get(AI_MATKEY_BASE_COLOR, colorFactor) == AI_SUCCESS ||
             material->Get(AI_MATKEY_COLOR_DIFFUSE, colorFactor) == AI_SUCCESS)
         {
             const glm::vec3 color(colorFactor.r, colorFactor.g, colorFactor.b);
-            if (!textures.empty() && glm::dot(color, color) < 1e-4f)
+            if (!m_isGltf && !textures.empty() && glm::dot(color, color) < 1e-4f)
                 params.albedo = glm::vec3(1.0f);
             else
                 params.albedo = color;
@@ -295,11 +318,43 @@ std::unique_ptr<Mesh> Model::processMesh(
         if (material->Get(AI_MATKEY_ROUGHNESS_FACTOR, roughness) == AI_SUCCESS)
             params.roughness = std::clamp(roughness, 0.04f, 1.0f);
 
+#ifdef AI_MATKEY_CLEARCOAT_FACTOR
+        if (material->Get(AI_MATKEY_CLEARCOAT_FACTOR, params.clearcoat) == AI_SUCCESS)
+            params.clearcoat = std::clamp(params.clearcoat,0.0f,1.0f);
+#endif
+#ifdef AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR
+        if (material->Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR, params.clearcoatRoughness) == AI_SUCCESS)
+            params.clearcoatRoughness = std::clamp(params.clearcoatRoughness,0.04f,1.0f);
+#endif
+#ifdef AI_MATKEY_SHEEN_COLOR_FACTOR
+        aiColor3D sheen(0,0,0);
+        if (material->Get(AI_MATKEY_SHEEN_COLOR_FACTOR, sheen) == AI_SUCCESS)
+            params.sheenColor = glm::clamp(glm::vec3(sheen.r,sheen.g,sheen.b),glm::vec3(0),glm::vec3(1));
+#endif
+#ifdef AI_MATKEY_SHEEN_ROUGHNESS_FACTOR
+        if (material->Get(AI_MATKEY_SHEEN_ROUGHNESS_FACTOR, params.sheenRoughness) == AI_SUCCESS)
+            params.sheenRoughness = std::clamp(params.sheenRoughness,0.04f,1.0f);
+#endif
+#ifdef AI_MATKEY_ANISOTROPY_FACTOR
+        if (material->Get(AI_MATKEY_ANISOTROPY_FACTOR, params.anisotropy) == AI_SUCCESS)
+            params.anisotropy = std::clamp(params.anisotropy,-1.0f,1.0f);
+#endif
+#ifdef AI_MATKEY_ANISOTROPY_ROTATION
+        material->Get(AI_MATKEY_ANISOTROPY_ROTATION, params.anisotropyRotation);
+#endif
+
+
         aiColor3D emissiveFactor(0.0f, 0.0f, 0.0f);
         if (material->Get(AI_MATKEY_COLOR_EMISSIVE, emissiveFactor) == AI_SUCCESS)
             params.emissive = glm::vec3(emissiveFactor.r, emissiveFactor.g, emissiveFactor.b);
         if (hasEmissiveTex && glm::dot(params.emissive, params.emissive) < 1e-4f)
             params.emissive = glm::vec3(1.0f);
+#ifdef AI_MATKEY_EMISSIVE_INTENSITY
+        float emissiveStrength=1.0f;
+        if(material->Get(AI_MATKEY_EMISSIVE_INTENSITY,emissiveStrength)==AI_SUCCESS)
+            params.emissive *= std::max(0.0f,emissiveStrength);
+#endif
+
 
         float opacity = 1.0f;
         if (material->Get(AI_MATKEY_OPACITY, opacity) == AI_SUCCESS)
@@ -308,8 +363,19 @@ std::unique_ptr<Mesh> Model::processMesh(
         aiString alphaMode;
         if (material->Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode) == AI_SUCCESS)
         {
-            if (std::string(alphaMode.C_Str()) == "BLEND" && params.opacity >= 0.999f)
-                params.opacity = 0.99f;
+            const std::string mode = alphaMode.C_Str();
+            if (mode == "BLEND") {
+                params.opacity = std::min(params.opacity, colorFactor.a);
+                params.opacity = std::min(params.opacity, 0.998f);
+            } else if (mode == "MASK") {
+                params.opacity = 1.0f;
+                params.alphaCutoff = 0.5f;
+#ifdef AI_MATKEY_GLTF_ALPHACUTOFF
+                material->Get(AI_MATKEY_GLTF_ALPHACUTOFF, params.alphaCutoff);
+#endif
+                // Fold base-color alpha into the texture threshold.
+                params.alphaCutoff /= std::max(colorFactor.a, 0.000001f);
+            } else if (mode == "OPAQUE") params.opacity = 1.0f;
         }
 
         int twoSided = 0;
@@ -319,12 +385,9 @@ std::unique_ptr<Mesh> Model::processMesh(
         meshMaterial = params;
     }
 
-    return std::make_unique<Mesh>(
-        vertices,
-        indices,
-        textures,
-        meshMaterial
-    );
+    auto result = std::make_unique<Mesh>(vertices, indices, textures, meshMaterial);
+    m_parts.push_back({result.get(), partMin, partMax, meshMaterial.value_or(MaterialParams{})});
+    return result;
 }
 
 std::vector<Texture> Model::loadMaterialTextures(

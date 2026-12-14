@@ -2,6 +2,10 @@
 
 layout(location = 0) out vec4 FragColor;
 layout(location = 1) out vec4 BrightColor;
+layout(location = 2) out vec4 SSRNormal;
+layout(location = 3) out vec4 SSRFallback;
+layout(location = 4) out vec4 SSRFactor;
+uniform int uDedicatedSSR;
 
 in vec3 vWorldPos;
 in vec3 vNormal;
@@ -35,12 +39,16 @@ uniform int uDebugView;
 uniform vec3 uAlbedo;
 uniform float uMetallic;
 uniform float uRoughness;
+uniform float uClearcoat, uClearcoatRoughness, uAnisotropy, uAnisotropyRotation, uSheenRoughness;
+uniform vec3 uSheenColor;
+uniform float uIridescence,uIridescenceIOR,uIridescenceThickness;
 uniform float uAO;
 uniform sampler2D uScreenAO;
 uniform int uUseScreenAO;
 uniform float uViewportWidth, uViewportHeight;
 uniform vec3 uEmissive;
 uniform float uOpacity;
+uniform float uAlphaCutoff;
 uniform int uUseTransmission;
 uniform float uTransmission, uIOR, uThickness, uAttenuationDistance, uDispersion;
 uniform vec3 uAttenuationColor;
@@ -269,6 +277,54 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness)
     return F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+mat3 materialFrame(vec3 N)
+{
+    vec3 T = vTangent - N * dot(N, vTangent);
+    if (dot(T,T) < 1e-6) T = cross(abs(N.y) < 0.99 ? vec3(0,1,0) : vec3(1,0,0), N);
+    T = normalize(T);
+    vec3 B = cross(N,T);
+    if (dot(B,vBitangent) < 0.0) B = -B;
+    float c = cos(uAnisotropyRotation), s = sin(uAnisotropyRotation);
+    return mat3(c*T+s*B, -s*T+c*B, N);
+}
+vec2 anisotropicAlpha(float roughness) {
+    float a = roughness*roughness;
+    float aspect = sqrt(1.0-0.9*abs(clamp(uAnisotropy,-1.0,1.0)));
+    vec2 axes = clamp(vec2(a/aspect,a*aspect),vec2(0.002),vec2(1));
+    return uAnisotropy < 0.0 ? axes.yx : axes;
+}
+float anisotropicSpecular(vec3 N, vec3 V, vec3 L, vec3 H, float roughness) {
+    mat3 frame = materialFrame(N);
+    vec3 h = transpose(frame)*H, v = transpose(frame)*V, l = transpose(frame)*L;
+    vec2 a = anisotropicAlpha(roughness);
+    float d = dot(h.xy/a,h.xy/a)+h.z*h.z;
+    float D = 1.0/max(PI*a.x*a.y*d*d,1e-7);
+    float vis = 0.5/max(l.z*length(vec3(a*v.xy,v.z))+v.z*length(vec3(a*l.xy,l.z)),1e-5);
+    return D*vis;
+}
+float coatFresnel(float cosTheta) { return 0.04+0.96*pow(1.0-clamp(cosTheta,0.0,1.0),5.0); }
+float sheenDistribution(float nh, float r) {
+    float invR = 1.0/max(r*r,0.04);
+    return (2.0+invR)*pow(max(1.0-nh*nh,0.0),0.5*invR)/(2.0*PI);
+}
+vec3 filmFresnel(float cosTheta, vec3 F0, vec3 originalF) {
+    if (uIridescence <= 0.0 || uIridescenceThickness <= 0.0) return originalF;
+    float n1 = clamp(uIridescenceIOR,1.0,2.5);
+    float c0 = clamp(cosTheta,0.001,1.0);
+    float c1 = sqrt(max(1.0-(1.0-c0*c0)/(n1*n1),0.0));
+    vec3 sqrtF = sqrt(clamp(F0,0.0,0.95));
+    vec3 n2 = (1.0+sqrtF)/(1.0-sqrtF);
+    vec3 c2 = sqrt(max(vec3(1.0)-(1.0-c0*c0)/(n2*n2),vec3(0.0)));
+    float rs01 = (c0-n1*c1)/(c0+n1*c1);
+    float rp01 = (n1*c0-c1)/(n1*c0+c1);
+    vec3 rs12 = (n1*c1-n2*c2)/max(n1*c1+n2*c2,vec3(1e-5));
+    vec3 rp12 = (n2*c1-n1*c2)/max(n2*c1+n1*c2,vec3(1e-5));
+    vec3 phase = 4.0*PI*n1*c1*clamp(uIridescenceThickness,0.0,2000.0)/vec3(650,510,475);
+    vec3 sTerm = 2.0*rs01*rs12*cos(phase), pTerm = 2.0*rp01*rp12*cos(phase);
+    vec3 Rs = (rs01*rs01+rs12*rs12+sTerm)/max(1.0+rs01*rs01*rs12*rs12+sTerm,vec3(1e-5));
+    vec3 Rp = (rp01*rp01+rp12*rp12+pTerm)/max(1.0+rp01*rp01*rp12*rp12+pTerm,vec3(1e-5));
+    return mix(originalF,clamp((Rs+Rp)*0.5,0.0,1.0),clamp(uIridescence,0.0,1.0));
+}
 vec3 evalPBR(
     vec3 N,
     vec3 V,
@@ -285,6 +341,7 @@ vec3 evalPBR(
     float NDF = distributionGGX(N, H, roughness);
     float G = geometrySmith(N, V, L, roughness);
     vec3 F = fresnelSchlick(max(dot(H, V), 0.0), F0);
+    F = filmFresnel(dot(H,V),F0,F);
 
     vec3 numerator = NDF * G * F;
     float denominator = 4.0 * max(dot(N, V), 0.0) * max(dot(N, L), 0.0) + 0.0001;
@@ -293,7 +350,25 @@ vec3 evalPBR(
     vec3 kS = F;
     vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
     float NdotL = max(dot(N, L), 0.0);
-    return (kD * albedo * (1.0 - transmission) / PI + specular) * radiance * NdotL;
+    float nv = max(dot(N,V),0.0);
+    if (nv <= 0.0 || NdotL <= 0.0) return vec3(0);
+    if (abs(uAnisotropy)>0.001) specular = anisotropicSpecular(N,V,L,H,roughness)*F;
+    vec3 base = kD * albedo * (1.0 - transmission) / PI + specular;
+    vec3 sheen = clamp(uSheenColor,0.0,1.0);
+    float sheenMax = max(sheen.r,max(sheen.g,sheen.b));
+    if (sheenMax > 0.0) {
+        float D = sheenDistribution(max(dot(N,H),0.0),clamp(uSheenRoughness,0.04,1.0));
+        float vis = 1.0/max(4.0*(nv+NdotL-nv*NdotL),0.0001);
+        base = base*(1.0-0.35*sheenMax) + sheen*D*vis;
+    }
+    float coat = clamp(uClearcoat,0.0,1.0);
+    if (coat > 0.0) {
+        float r = clamp(uClearcoatRoughness,0.04,1.0);
+        float Fc = coat*coatFresnel(dot(V,H));
+        float coatLobe = distributionGGX(N,H,r)*geometrySmith(N,V,L,r)*Fc/denominator;
+        base = base*(1.0-Fc)+vec3(coatLobe);
+    }
+    return base * radiance * NdotL;
 }
 
 vec3 evalToon(vec3 N, vec3 V, vec3 L, vec3 radiance, vec3 albedo, float roughness)
@@ -524,20 +599,56 @@ vec3 evalIBL(vec3 N, vec3 V, vec3 albedo, float metallic, float roughness, float
 
     float NdotV = max(dot(N, V), 0.0);
     vec3 F = fresnelSchlickRoughness(NdotV, F0, roughness);
+    F = filmFresnel(NdotV,F0,F);
     vec3 kS = F;
     vec3 kD = (1.0 - kS) * (1.0 - metallic);
 
     vec3 diffuse = irradiance * albedo;
 
     vec3 R = reflect(-V, N);
+    if (abs(uAnisotropy)>0.001) {
+        mat3 frame = materialFrame(N);
+        vec3 axis = uAnisotropy > 0.0 ? frame[1] : frame[0];
+        vec3 tangent = cross(axis,V);
+        if(dot(tangent,tangent)>1e-6) {
+            vec3 bent = normalize(cross(tangent,axis));
+            R = reflect(-V,normalize(mix(N,bent,abs(uAnisotropy)*roughness)));
+        }
+    }
     vec3 prefilteredColor = textureLod(uPrefilterMap, R, roughness * MAX_REFLECTION_LOD).rgb;
     vec2 brdf = texture(uBrdfLUT, vec2(NdotV, roughness)).rg;
     vec3 fallback = localReflection(vWorldPos, R, roughness, prefilteredColor * uIBLIntensity);
     vec3 reflected = uUsePlanar != 0 ? planarReflection(fallback, roughness) :
         screenReflection(N, R, roughness, fallback);
-    vec3 specular = reflected * (F * brdf.x + brdf.y);
+    vec3 specFactor = F * brdf.x + brdf.y;
+    vec3 specular = reflected * specFactor;
+    vec3 diffuseTerm = kD * diffuse * screenAO * (1.0-transmission)*uIBLIntensity;
+    vec3 extra = vec3(0);
+    vec3 sheen = clamp(uSheenColor,0.0,1.0);
+    float sheenMax = max(sheen.r,max(sheen.g,sheen.b));
+    if (sheenMax > 0.0) {
+        float scale = 1.0-0.35*sheenMax;
+        diffuseTerm *= scale; specular *= scale; specFactor *= scale;
+        extra += sheen*irradiance*uIBLIntensity*screenAO*pow(1.0-NdotV,2.0)*0.35;
+    }
+    float coat = clamp(uClearcoat,0.0,1.0);
+    if (coat > 0.0) {
+        float r = clamp(uClearcoatRoughness,0.04,1.0);
+        float Fc = coat*coatFresnel(NdotV);
+        diffuseTerm *= 1.0-Fc; specular *= 1.0-Fc; specFactor *= 1.0-Fc; extra *= 1.0-Fc;
+        vec3 coatRay = reflect(-V,N);
+        vec3 coatEnv = localReflection(vWorldPos,coatRay,r,textureLod(uPrefilterMap,coatRay,r*MAX_REFLECTION_LOD).rgb*uIBLIntensity);
+        if (uUsePlanar != 0) coatEnv = planarReflection(coatEnv,r);
+        vec2 coatBrdf = texture(uBrdfLUT,vec2(NdotV,r)).rg;
+        extra += coatEnv*coat*(coatFresnel(NdotV)*coatBrdf.x+coatBrdf.y);
+    }
+    if (uDedicatedSSR != 0 && abs(uAnisotropy)<=0.001) {
+        SSRNormal = vec4(normalize(mat3(uView)*N), uUsePlanar != 0 ? -roughness : roughness);
+        SSRFallback = vec4(specular * ao, 0.0);
+        SSRFactor = vec4(specFactor * ao, 0.0);
+    }
 
-    return (kD * diffuse * screenAO * (1.0 - transmission) * uIBLIntensity + specular) * ao;
+    return (diffuseTerm + specular + extra) * ao;
 }
 
 // Single-interface screen-space approximation, with a roughness-filtered
@@ -562,11 +673,13 @@ vec3 sampleTransmission(vec3 N, vec3 V, float ior, float path, float roughness)
 
 void main()
 {
+    SSRNormal = vec4(0); SSRFallback = vec4(0); SSRFactor = vec4(0);
     vec4 texAlbedo = (uHasAlbedoMap != 0)
         ? texture(uAlbedoMap, vTexCoord)
         : vec4(1.0);
     vec3 albedo = pow(texAlbedo.rgb, vec3(2.2)) * uAlbedo;
-    float alpha = clamp(uOpacity * texAlbedo.a, 0.0, 1.0);
+    if (uAlphaCutoff >= 0.0 && texAlbedo.a < uAlphaCutoff) discard;
+    float alpha = uAlphaCutoff >= 0.0 ? 1.0 : clamp(uOpacity * texAlbedo.a, 0.0, 1.0);
 
     float metallic = uMetallic;
     float roughness = uRoughness;

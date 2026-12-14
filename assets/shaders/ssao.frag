@@ -5,6 +5,7 @@ uniform sampler2D uDepth, uNormal;
 uniform mat4 uProjection, uInvProjection;
 uniform vec3 uKernel[16];
 uniform float uRadius, uStrength;
+uniform int uSamples;
 vec3 position(vec2 uv) {
     vec4 p = uInvProjection * vec4(uv*2.0-1.0, texture(uDepth,uv).r*2.0-1.0, 1.0);
     return p.xyz/p.w;
@@ -19,6 +20,7 @@ void main() {
     mat3 basis=mat3(t*cos(angle)+b*sin(angle), -t*sin(angle)+b*cos(angle), n);
     float occ=0.0;
     for(int i=0;i<16;++i) {
+        if(i>=uSamples) break;
         vec3 q=p+basis*uKernel[i]*uRadius;
         vec4 clip=uProjection*vec4(q,1);
         if(clip.w<=0.0) continue;
@@ -29,5 +31,5 @@ void main() {
         float weight=smoothstep(0.0,1.0,uRadius/max(abs(p.z+d),0.0001));
         occ+= (d < -q.z-0.025 ? 1.0 : 0.0)*weight;
     }
-    FragColor=clamp(1.0-uStrength*occ/16.0,0.0,1.0);
+    FragColor=clamp(1.0-uStrength*occ/float(max(uSamples,1)),0.0,1.0);
 }

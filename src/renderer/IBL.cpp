@@ -1,5 +1,10 @@
 #include "IBL.hpp"
 #include "GLResource.hpp"
+#include "HdrImage.hpp"
+#include <filesystem>
+#include <algorithm>
+#include <cctype>
+#include <memory>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <stb_image.h>
@@ -257,15 +262,20 @@ void IBL::buildFromEquirectangular(
 {
     destroyResources();
 
-    stbi_set_flip_vertically_on_load(true);
-    int width = 0;
-    int height = 0;
-    int nrComponents = 0;
-    float* data = stbi_loadf(hdrPath.c_str(), &width, &height, &nrComponents, 0);
-    stbi_set_flip_vertically_on_load(false);
-
-    if (!data)
-        throw std::runtime_error("Failed to load HDR environment map: " + hdrPath);
+    int width=0,height=0,nrComponents=0;
+    HdrImage exr;
+    std::unique_ptr<float, decltype(&stbi_image_free)> stb(nullptr, &stbi_image_free);
+    auto extension=std::filesystem::path(hdrPath).extension().string();
+    std::transform(extension.begin(),extension.end(),extension.begin(),[](unsigned char c){return char(std::tolower(c));});
+    if(extension==".exr") {
+        exr=loadExrEnvironment(hdrPath); width=exr.width; height=exr.height; nrComponents=3;
+    } else {
+        stbi_set_flip_vertically_on_load(true);
+        stb.reset(stbi_loadf(hdrPath.c_str(),&width,&height,&nrComponents,0));
+        stbi_set_flip_vertically_on_load(false);
+    }
+    const float* data=extension==".exr" ? exr.rgb.data() : stb.get();
+    if (!data) throw std::runtime_error("Failed to load HDR environment map: " + hdrPath);
 
     GLenum format = GL_RGB;
     if (nrComponents == 1)
@@ -285,7 +295,7 @@ void IBL::buildFromEquirectangular(
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    stbi_image_free(data);
+    stb.reset(); exr.rgb.clear();
 
     Shader equirectShader(m_shaderDir + "cubemap.vert", m_shaderDir + "equirect_to_cubemap.frag");
     m_envCubemap = createCubemapTexture(ENV_SIZE, true);

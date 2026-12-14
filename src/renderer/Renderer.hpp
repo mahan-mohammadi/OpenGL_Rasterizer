@@ -3,6 +3,7 @@
 #include "Camera.hpp"
 #include "Frustum.hpp"
 #include "GLResource.hpp"
+#include "GpuProfiler.hpp"
 #include "IBL.hpp"
 #include "PointShadowMap.hpp"
 #include "PostProcessor.hpp"
@@ -10,6 +11,7 @@
 #include "Scene.hpp"
 #include "Shader.hpp"
 #include "SSAO.hpp"
+#include "ScreenReflections.hpp"
 #include "ShadowMap.hpp"
 #include "ThreadPool.hpp"
 
@@ -28,6 +30,10 @@ struct RenderStats
     std::size_t transmissionCopies = 0;
     std::size_t ssrCopies = 0;
     std::size_t ssrDraws = 0;
+    std::size_t hizPasses = 0;
+    bool dedicatedSSR = false;
+    bool temporalSSR = false;
+    bool ssrHistory = false;
     std::size_t probeFaces = 0;
     std::size_t probeDraws = 0;
     bool probeActive = false;
@@ -36,6 +42,7 @@ struct RenderStats
     double totalCpuRenderMs = 0.0;
     double cpuFrameMs = 0.0;
     double gpuFrameMs = 0.0;
+    GpuProfiler::Result gpuPasses;
     double fps = 0.0;
     std::size_t totalItems = 0;
     std::size_t visibleItems = 0;
@@ -148,6 +155,9 @@ private:
     PostProcessor m_postProcessor;
     IBL m_ibl;
     SSAO m_ssao;
+    ScreenReflections m_screenReflections;
+    RenderConfig m_previousReflectionConfig;
+    bool m_ssrWriting = false;
     bool m_ssaoActive = false;
     bool m_transmissionActive = false;
     bool m_probeActive = false, m_probeCapturing = false, m_probeValid = false;
@@ -169,6 +179,7 @@ private:
     int m_transmissionWidth = 0, m_transmissionHeight = 0;
 
     ScopedQuery m_gpuQueries[3];
+    GpuProfiler m_gpuProfiler;
     std::size_t m_queryWriteIndex = 0;
     std::uint64_t m_completedFrames = 0;
     bool m_gpuTimerSupported = false;
