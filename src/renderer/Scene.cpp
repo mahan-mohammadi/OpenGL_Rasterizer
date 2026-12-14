@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <utility>
 
 namespace
 {
@@ -98,8 +99,8 @@ void DirectionalLight::computeCascades(
 {
     constexpr std::size_t kCascades = 3;
     constexpr float lambda = 0.65f;
-    const float safeNear = std::max(0.05f, nearPlane);
-    const float safeFar = std::max(safeNear + 5.0f, cascadeMaxDistance);
+    const float safeNear = std::max(0.001f, nearPlane);
+    const float safeFar = std::max(safeNear * 2.0f, cascadeMaxDistance);
     const float safeAspect = (aspectRatio > 0.0f) ? aspectRatio : 1.0f;
 
     const glm::vec3 dir = glm::normalize(direction);
@@ -175,8 +176,18 @@ void DirectionalLight::computeCascades(
     }
 }
 
+void Scene::replaceWith(Scene&& replacement)
+{
+    const auto previous = m_shadowVersion;
+    *this = std::move(replacement);
+    m_shadowVersion = previous + 1;
+}
+
 void Scene::clear()
 {
+    m_reflectionProbe.reset();
+    m_importedBounds.reset();
+    m_suggestedNearPlane = 0.1f;
     m_items.clear();
     m_pointLights.clear();
     m_ownedMeshes.clear();
@@ -765,6 +776,130 @@ void Scene::loadGallery(bool neon)
     markShadowsDirty();
 }
 
+void Scene::loadReflectionLab()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr = mesh.get(); m_ownedMeshes.push_back(std::move(mesh)); return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat, float radius, bool shadow = true) {
+        RenderItem item; item.mesh = mesh; item.basePosition = pos; item.material = mat;
+        item.localBounds = {glm::vec3(0), radius}; item.castsShadow = shadow;
+        updateItemTransform(item, 0.0f); m_items.push_back(item);
+    };
+    MaterialParams floor; floor.albedo = {0.52f, 0.59f, 0.65f}; floor.metallic = 0.85f;
+    floor.planarReflection = true;
+    const auto* tile = own(Geometry::createPlane(4, 16));
+    for (int i = 0; i < 3; ++i) {
+        floor.roughness = 0.06f + i * 0.23f;
+        add(tile, {(i - 1) * 4.0f, 0, -2}, floor, 8.3f, false);
+    }
+    MaterialParams wall; wall.albedo = {0.035f, 0.045f, 0.06f}; wall.metallic = 0; wall.roughness = 0.85f;
+    add(own(Geometry::createSmoothBox({6, 2.5f, 0.15f})), {0, 2.5f, -5}, wall, 6.6f);
+    const auto* column = own(Geometry::createSmoothBox({0.36f, 1.45f, 0.36f}));
+    const auto* sphere = own(Geometry::createSphere(0.7f, 32, 48));
+    MaterialParams chrome; chrome.albedo = {0.92f,0.93f,0.97f}; chrome.metallic = 1; chrome.roughness = 0.12f;
+    for (int i = 0; i < 3; ++i) {
+        MaterialParams glow = wall;
+        glow.albedo = i == 0 ? glm::vec3(0.04f, 0.65f, 1.0f) :
+                      (i == 1 ? glm::vec3(1.0f, 0.22f, 0.04f) : glm::vec3(0.7f, 0.07f, 1.0f));
+        glow.emissive = glow.albedo * 4.0f;
+        add(column, {(i - 1) * 4.0f, 1.45f, -2.4f}, glow, 1.6f, false);
+        add(sphere, {(i - 1) * 4.0f + 0.8f, 0.72f, -0.5f}, chrome, 0.7f);
+        m_items.back().excludeFromProbe = true;
+    }
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.4f,-1,-0.5f));
+    m_directionalLight.intensity = 0.65f;
+    m_pointLights = {{{-4,3,1},{0.2f,0.7f,1},18,false}, {{4,3,1},{1,0.45f,0.2f},18,false}};
+    setReflectionProbe(ReflectionProbe{});
+    m_suggestedCameraPos = {0,4.0f,10.0f};
+    m_suggestedCameraTarget = {0,1.1f,-1.5f};
+    m_suggestedFarPlane = 80;
+    markShadowsDirty();
+}
+
+void Scene::loadAdvancedMaterialLab()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr=mesh.get(); m_ownedMeshes.push_back(std::move(mesh)); return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat, float radius, bool shadow=true) {
+        RenderItem item; item.mesh=mesh; item.basePosition=pos; item.material=mat;
+        item.localBounds={glm::vec3(0),radius}; item.castsShadow=shadow;
+        updateItemTransform(item,0.0f); m_items.push_back(item);
+    };
+    MaterialParams stage; stage.albedo={0.10f,0.12f,0.15f}; stage.metallic=0; stage.roughness=.7f;
+    add(own(Geometry::createPlane(20,20)),{0,0,0},stage,15,false);
+    auto sphere=own(Geometry::createSphere(.73f,48,64));
+    auto plinth=own(Geometry::createCylinder(.85f,.36f,48));
+    for (int col=0;col<4;++col) for(int row=0;row<2;++row) {
+        MaterialParams m; m.metallic=0; m.roughness=.38f;
+        if(col==0) {m.albedo={.55f,.025f,.045f}; m.clearcoat=row?1.0f:0.0f; m.clearcoatRoughness=.08f;}
+        if(col==1) {m.albedo={.82f,.86f,.91f}; m.metallic=1; m.anisotropy=row?.85f:0.0f;}
+        if(col==2) {m.albedo={.025f,.065f,.24f}; m.roughness=.8f; if(row)m.sheenColor={.25f,.48f,.95f}; m.sheenRoughness=.55f;}
+        if(col==3) {m.albedo={.22f,.28f,.36f}; m.metallic=.6f; m.roughness=.18f; m.iridescence=row?1.0f:0.0f; m.iridescenceThickness=380.0f;}
+        glm::vec3 p{(col-1.5f)*2.5f,0,row? -1.35f:1.35f};
+        add(plinth,p+glm::vec3(0,.18f,0),stage,.9f);
+        add(sphere,p+glm::vec3(0,1.09f,0),m,.73f);
+    }
+    m_directionalLight.direction=glm::normalize(glm::vec3(-.5f,-1,-.4f));
+    m_directionalLight.intensity=1.1f;
+    m_pointLights={{{-4,4,3},{1,.82f,.65f},40,false},{{4,4,-2},{.55f,.75f,1},36,false}};
+    m_suggestedCameraPos={0,7.0f,13.0f}; m_suggestedCameraTarget={0,.75f,0}; m_suggestedFarPlane=80;
+    markShadowsDirty();
+}
+
+void Scene::loadOpticsLab()
+{
+    clear();
+    auto own = [&](std::unique_ptr<Mesh> mesh) {
+        const Mesh* ptr = mesh.get();
+        m_ownedMeshes.push_back(std::move(mesh));
+        return ptr;
+    };
+    auto add = [&](const Mesh* mesh, glm::vec3 pos, const MaterialParams& mat,
+                   float radius, bool shadow = true) {
+        RenderItem item;
+        item.mesh = mesh; item.basePosition = pos; item.material = mat;
+        item.localBounds = {glm::vec3(0), radius}; item.castsShadow = shadow;
+        updateItemTransform(item, 0.0f); m_items.push_back(item);
+    };
+    MaterialParams stone; stone.albedo = {0.055f, 0.07f, 0.09f};
+    stone.metallic = 0.1f; stone.roughness = 0.45f;
+    MaterialParams white; white.albedo = {0.7f, 0.76f, 0.8f}; white.metallic = 0;
+    MaterialParams cyan = white; cyan.albedo = {0.03f,0.65f,0.9f}; cyan.emissive = cyan.albedo * 2.0f;
+    MaterialParams amber = white; amber.albedo = {0.95f,0.37f,0.05f}; amber.emissive = amber.albedo * 2.0f;
+    const auto* floor = own(Geometry::createPlane(20, 20));
+    const auto* wall = own(Geometry::createSmoothBox({6, 2.2f, 0.15f}));
+    const auto* stripe = own(Geometry::createSmoothBox({0.065f, 1.7f, 0.04f}));
+    const auto* pedestal = own(Geometry::createCylinder(0.83f, 0.8f, 48));
+    const auto* sphere = own(Geometry::createSphere(0.84f, 48, 72));
+    add(floor, {0,0,-2}, stone, 15, false);
+    add(wall, {0,2.2f,-2.8f}, stone, 6.5f);
+    for (int i = 0; i < 29; ++i)
+        add(stripe, {-5.6f + 0.4f*i, 2.0f, -2.58f}, i % 4 == 0 ? cyan : (i % 4 == 2 ? amber : white), 1.8f, false);
+    for (int i = 0; i < 4; ++i)
+    {
+        const float x = (i - 1.5f) * 2.3f;
+        add(pedestal, {x,0.4f,0}, stone, 1.0f);
+        MaterialParams glass;
+        glass.albedo = glm::vec3(1); glass.metallic = 0; glass.roughness = 0.04f;
+        glass.transmission = 1; glass.ior = 1.5f; glass.thickness = 1.15f;
+        if (i == 1) { glass.attenuationColor = {0.08f,0.75f,0.38f}; glass.attenuationDistance = 1.4f; }
+        if (i == 2) glass.roughness = 0.55f;
+        if (i == 3) { glass.ior = 1.65f; glass.dispersion = 0.12f; }
+        add(sphere, {x,1.66f,0}, glass, 0.84f, false);
+    }
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.4f,-1,-0.6f));
+    m_directionalLight.intensity = 0.75f;
+    m_pointLights = {{{-4,4,4},{0.6f,0.8f,1},25,false}, {{4,4,3},{1,0.75f,0.45f},25,false}};
+    m_suggestedCameraPos = {0,2.6f,10.8f};
+    m_suggestedCameraTarget = {0,1.6f,0};
+    m_suggestedFarPlane = 80;
+    markShadowsDirty();
+}
+
 void Scene::loadCrystalCavern()
 {
     clear();
@@ -918,35 +1053,56 @@ void Scene::loadModel(const std::string& path)
     const glm::vec3 minB = modelPtr->boundsMin();
     const glm::vec3 maxB = modelPtr->boundsMax();
     const glm::vec3 center = 0.5f * (minB + maxB);
-    const float radius = std::max(1.0f, 0.5f * glm::length(maxB - minB));
-
+    const float radius = std::max(0.01f, 0.5f * glm::length(maxB - minB));
     m_directionalLight.shadowCenter = center;
     m_directionalLight.shadowOrthoHalfExtent = radius * 1.25f;
     m_directionalLight.shadowDistance = radius * 2.5f;
-    m_directionalLight.shadowNearPlane = std::max(0.1f, radius * 0.05f);
+    m_directionalLight.shadowNearPlane = std::max(0.001f, radius * 0.05f);
     m_directionalLight.shadowFarPlane = radius * 5.0f;
-
+    m_directionalLight.cascadeMaxDistance = radius * 8.0f;
     m_ownedModels.push_back(std::move(model));
-
-    RenderItem item;
-    item.model = modelPtr;
-    item.transform = glm::mat4(1.0f);
-    item.normalMatrix = glm::mat3(1.0f);
-    item.material = MaterialParams{};
-    item.material.albedo = glm::vec3(1.0f);
-    item.localBounds = BoundingSphere{center, radius};
-    item.worldBounds = item.localBounds;
-    item.castsShadow = true;
-    item.isStatic = true;
-    m_items.push_back(item);
-
-    m_suggestedCameraTarget = center;
-    m_suggestedCameraPos = center + glm::vec3(0.0f, radius * 0.25f, radius * 2.4f);
-    m_suggestedFarPlane = std::max(200.0f, radius * 12.0f);
-
-    addDefaultPointLights(center, std::max(1.0f, radius * 0.4f));
+    for (const auto& part : modelPtr->parts()) {
+        RenderItem item;
+        item.mesh = part.mesh;
+        item.material = part.material;
+        item.localBounds = {0.5f * (part.min + part.max),
+                            0.5f * glm::length(part.max - part.min)};
+        item.worldBounds = item.localBounds;
+        item.excludeFromProbe = part.material.isTransmissive();
+        m_items.push_back(item);
+    }
+    m_suggestedNearPlane = std::max(0.001f, radius * 0.005f);
+    m_suggestedFarPlane = std::max(1.0f, radius * 16.0f);
+    ReflectionProbe bounds;
+    bounds.center = center;
+    bounds.boxMin = minB - glm::vec3(radius * 0.1f);
+    bounds.boxMax = maxB + glm::vec3(radius * 0.1f);
+    bounds.blendDistance = radius * 0.1f;
+    m_importedBounds = bounds;
+    configureImportedView(16.0f / 9.0f);
+    // Neutral daylight and environment instead of the demo's colored lights.
     markShadowsDirty();
 }
+
+void Scene::configureImportedView(float aspect)
+{
+    if (!m_importedBounds) return;
+    const auto& bounds = *m_importedBounds;
+    const float radius = glm::length(bounds.boxMax - bounds.boxMin) * 0.5f;
+    const float halfY = glm::radians(22.5f);
+    const float halfX = std::atan(std::tan(halfY) * std::max(aspect, 0.01f));
+    const float distance = radius * 1.05f / std::sin(std::min(halfX, halfY));
+    m_suggestedCameraTarget = bounds.center;
+    m_suggestedCameraPos = bounds.center + glm::normalize(glm::vec3(0.6f,0.35f,1.0f)) * distance;
+    m_suggestedFarPlane = std::max(m_suggestedFarPlane, distance + radius * 3.0f);
+    m_directionalLight.cascadeMaxDistance = m_suggestedFarPlane;
+}
+
+void Scene::useImportedProbe()
+{
+    if (m_importedBounds) setReflectionProbe(*m_importedBounds);
+}
+
 
 void Scene::loadBenchmarkScene(std::size_t objectCount)
 {
@@ -1099,6 +1255,7 @@ const DirectionalLight& Scene::directionalLight() const
 void Scene::addPointLight(const PointLight& light)
 {
     m_pointLights.push_back(light);
+    markShadowsDirty();
 }
 
 const std::vector<PointLight>& Scene::pointLights() const
@@ -1111,13 +1268,24 @@ void Scene::addRenderItem(const RenderItem& item)
     RenderItem copy = item;
     copy.normalMatrix = glm::mat3(glm::transpose(glm::inverse(copy.transform)));
     m_items.push_back(copy);
-    if (copy.castsShadow)
-        markShadowsDirty();
+    markShadowsDirty(); // also invalidate static reflection captures
 }
 
 const std::vector<RenderItem>& Scene::items() const
 {
     return m_items;
+}
+
+void Scene::setReflectionProbe(const ReflectionProbe& probe)
+{
+    // Reject invalid or degenerate volumes; center must lie strictly inside.
+    if (glm::all(glm::lessThan(probe.boxMin, probe.center)) &&
+        glm::all(glm::lessThan(probe.center, probe.boxMax)) &&
+        probe.blendDistance > 0.0f)
+        m_reflectionProbe = probe;
+    else
+        m_reflectionProbe.reset();
+    markShadowsDirty();
 }
 
 void Scene::markShadowsDirty()

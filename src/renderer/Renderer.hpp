@@ -3,6 +3,7 @@
 #include "Camera.hpp"
 #include "Frustum.hpp"
 #include "GLResource.hpp"
+#include "GpuProfiler.hpp"
 #include "IBL.hpp"
 #include "PointShadowMap.hpp"
 #include "PostProcessor.hpp"
@@ -10,6 +11,7 @@
 #include "Scene.hpp"
 #include "Shader.hpp"
 #include "SSAO.hpp"
+#include "ScreenReflections.hpp"
 #include "ShadowMap.hpp"
 #include "ThreadPool.hpp"
 
@@ -25,9 +27,22 @@ struct RenderStats
     double shadowPassMs = 0.0;
     double scenePassMs = 0.0;
     double postPassMs = 0.0;
+    std::size_t transmissionCopies = 0;
+    std::size_t ssrCopies = 0;
+    std::size_t ssrDraws = 0;
+    std::size_t hizPasses = 0;
+    bool dedicatedSSR = false;
+    bool temporalSSR = false;
+    bool ssrHistory = false;
+    std::size_t probeFaces = 0;
+    std::size_t probeDraws = 0;
+    bool probeActive = false;
+    std::size_t planarCaptures = 0;
+    std::size_t planarDraws = 0;
     double totalCpuRenderMs = 0.0;
     double cpuFrameMs = 0.0;
     double gpuFrameMs = 0.0;
+    GpuProfiler::Result gpuPasses;
     double fps = 0.0;
     std::size_t totalItems = 0;
     std::size_t visibleItems = 0;
@@ -104,7 +119,8 @@ private:
         const std::array<glm::mat4, ShadowMap::kCascadeCount>& cascadeMatrices,
         const std::array<float, ShadowMap::kCascadeCount>& cascadeSplits,
         const RenderConfig& config,
-        bool transparentPass
+        bool transparentPass,
+        bool reflectionPass = false
     );
 
     void renderOutlinePass(
@@ -119,6 +135,10 @@ private:
         const RenderConfig& config
     ) const;
 
+    void captureProbe(const Scene& scene, const RenderConfig& config, int width, int height);
+    void capturePlanar(const Scene& scene, const glm::mat4& view,
+        const glm::mat4& projection, const RenderConfig& config, int width, int height);
+    void captureOpticalBackground();
     static void applyMaterial(const Shader& shader, const MaterialParams& mat);
     static void drawItem(const RenderItem& item, const Shader& shader, bool bindTextures);
 
@@ -135,9 +155,31 @@ private:
     PostProcessor m_postProcessor;
     IBL m_ibl;
     SSAO m_ssao;
+    ScreenReflections m_screenReflections;
+    RenderConfig m_previousReflectionConfig;
+    bool m_ssrWriting = false;
     bool m_ssaoActive = false;
+    bool m_transmissionActive = false;
+    bool m_probeActive = false, m_probeCapturing = false, m_probeValid = false;
+    ScopedTexture m_probeRaw, m_probeFiltered;
+    const Scene* m_probeScene = nullptr;
+    std::uint64_t m_probeVersion = 0;
+    int m_probeSize = 0;
+    float m_probeIntensity = -1.0f;
+    ReflectionProbe m_probe;
+    std::vector<std::size_t> m_probeIndices;
+    bool m_planarActive = false, m_planarCapturing = false;
+    ScopedFramebuffer m_planarFbo;
+    ScopedTexture m_planarColor;
+    ScopedRenderbuffer m_planarDepth;
+    int m_planarWidth = 0, m_planarHeight = 0;
+    glm::mat4 m_planarVP{1.0f};
+    std::vector<std::size_t> m_planarIndices;
+    ScopedTexture m_transmissionColor, m_transmissionDepth;
+    int m_transmissionWidth = 0, m_transmissionHeight = 0;
 
     ScopedQuery m_gpuQueries[3];
+    GpuProfiler m_gpuProfiler;
     std::size_t m_queryWriteIndex = 0;
     std::uint64_t m_completedFrames = 0;
     bool m_gpuTimerSupported = false;
@@ -162,6 +204,7 @@ private:
     std::vector<std::size_t> m_visibleIndices;
     std::vector<std::size_t> m_opaqueIndices;
     std::vector<std::size_t> m_transparentIndices;
+    std::vector<std::size_t> m_reflectionIndices;
     std::vector<std::size_t> m_shadowIndices;
     std::vector<std::vector<std::size_t>> m_cullBuckets;
     std::vector<std::pair<float, std::size_t>> m_sortScratch;

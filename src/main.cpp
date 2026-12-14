@@ -6,6 +6,9 @@
 #include "renderer/Renderer.hpp"
 #include "renderer/Scene.hpp"
 #include "renderer/ThreadPool.hpp"
+#ifdef RENDERER_HAS_UI
+#include "ui/Editor.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -16,6 +19,8 @@
 #include <filesystem>
 #include <iomanip>
 #include <iostream>
+#include <optional>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -27,6 +32,7 @@ namespace
         Camera* camera = nullptr;
         Renderer* renderer = nullptr;
         bool firstMouse = true;
+        bool cameraCaptured = true;
         double lastX = 0.0;
         double lastY = 0.0;
         std::array<bool, GLFW_KEY_LAST + 1> prevKeys{};
@@ -43,6 +49,9 @@ namespace
     struct CliOptions
     {
         std::string modelPath;
+        std::optional<glm::vec3> eye, target;
+        bool importedProbe = false;
+        float sunIntensity = -1.0f;
         std::string hdrEnvPath;
         std::string screenshotPath;
         std::string recordDemoDir;
@@ -60,6 +69,19 @@ namespace
         int bloomLevels = 5;
         float bloomStrength = -1.0f;
         bool ssao = false;
+        int ssaoPercent = 100, ssaoSamples = 16;
+        bool profileGPU = false;
+        bool noTransmission = false;
+        bool ssr = false;
+        bool dedicatedSSR = false;
+        bool temporalSSR = false;
+        bool probes = false;
+        int probeSize = 128;
+        bool planar = false;
+        int planarPercent = 100;
+        bool fixedCamera = false;
+        bool ui = false;
+        int ssrSteps = 32;
         bool fxaa = false;
         bool pcss = false;
         float shadowLightAngle = 2.0f;
@@ -86,11 +108,33 @@ namespace
     CliOptions parseArgs(int argc, char* argv[])
     {
         CliOptions options;
+        for(int i=1;i<argc;++i) if(std::string(argv[i])=="--quality" && i+1<argc) {
+            RenderConfig preset;
+            if (!preset.applyQualityPreset(argv[++i])) { std::cerr << "Unknown --quality preset\n"; continue; }
+            options.ssaoPercent=preset.ssaoPercent; options.ssaoSamples=preset.ssaoSamples;
+            options.ssrSteps=preset.ssrSteps; options.planarPercent=preset.planarPercent;
+            options.probeSize=preset.probeSize; options.bloomLevels=preset.bloomLevels;
+        }
 
         for (int i = 1; i < argc; ++i)
         {
             const std::string arg = argv[i];
-            if (arg == "--env" && i + 1 < argc)
+            if (arg == "--camera-eye" || arg == "--camera-target") {
+                if (i + 3 >= argc) throw std::runtime_error(arg + " requires three numbers");
+                glm::vec3 v;
+                for (int k=0;k<3;++k) {
+                    std::size_t end=0; std::string token=argv[++i];
+                    v[k]=std::stof(token,&end);
+                    if (end!=token.size() || !std::isfinite(v[k])) throw std::runtime_error("Invalid camera coordinate");
+                }
+                if (arg=="--camera-eye") options.eye=v; else options.target=v;
+            }
+            else if (arg == "--auto-probe") { options.importedProbe=true; options.probes=true; }
+            else if (arg == "--sun-intensity" && i+1<argc) {
+                options.sunIntensity=std::stof(argv[++i]);
+                if (!std::isfinite(options.sunIntensity) || options.sunIntensity<0) throw std::runtime_error("Invalid sun intensity");
+            }
+            else if (arg == "--env" && i + 1 < argc)
             {
                 options.hdrEnvPath = argv[++i];
             }
@@ -168,6 +212,21 @@ namespace
                 else std::cerr << "Invalid --shadow-light-angle (0.1 to 8 degrees)\n";
             }
             else if (arg == "--fxaa") { options.fxaa = true; }
+            else if (arg == "--ssr") { options.ssr = true; }
+            else if (arg == "--ssr-hiz") { options.dedicatedSSR = true; }
+            else if (arg == "--ssr-temporal") { options.dedicatedSSR = true; options.temporalSSR = true; }
+            else if (arg == "--probes") { options.probes = true; }
+            else if (arg == "--probe-size" && i + 1 < argc) { options.probeSize = std::atoi(argv[++i]); }
+            else if (arg == "--planar") { options.planar = true; }
+            else if (arg == "--planar-percent" && i + 1 < argc) { options.planarPercent = std::clamp(std::atoi(argv[++i]), 25, 100); }
+            else if (arg == "--ui") { options.ui = true; }
+            else if (arg == "--fixed-camera") { options.fixedCamera = true; }
+            else if (arg == "--ssr-steps" && i + 1 < argc) { options.ssrSteps = std::clamp(std::atoi(argv[++i]), 8, 64); }
+            else if (arg == "--no-transmission") { options.noTransmission = true; }
+            else if (arg == "--quality" && i+1<argc) { ++i; }
+            else if (arg == "--ssao-percent" && i+1<argc) { options.ssaoPercent=std::clamp(std::atoi(argv[++i]),50,100); }
+            else if (arg == "--ssao-samples" && i+1<argc) { options.ssaoSamples=std::clamp(std::atoi(argv[++i]),4,16); }
+            else if (arg == "--profile-gpu") { options.profileGPU=true; }
             else if (arg == "--ssao") { options.ssao = true; }
             else if (arg == "--stylized")
             {
@@ -218,12 +277,33 @@ namespace
                   << "[Stats] FPS: " << stats.fps
                   << " | CPU: " << stats.cpuFrameMs << " ms"
                   << " | GPU: " << stats.gpuFrameMs << " ms"
+                  << " | HDR copies: " << stats.transmissionCopies
+                  << " | SSR copies: " << stats.ssrCopies
+                  << " | SSR draws: " << stats.ssrDraws
+                  << " | HiZ passes: " << stats.hizPasses
+                  << " | Dedicated SSR: " << stats.dedicatedSSR
+                  << " | Temporal SSR: " << stats.temporalSSR
+                  << " | SSR history: " << stats.ssrHistory
+                  << " | Probe active: " << stats.probeActive
+                  << " | Probe faces: " << stats.probeFaces
+                  << " | Probe draws: " << stats.probeDraws
+                  << " | Planar captures: " << stats.planarCaptures
+                  << " | Planar draws: " << stats.planarDraws
                   << " | Draws: " << stats.drawCalls
                   << " | Visible: " << stats.visibleItems << "/" << stats.totalItems
                   << " | Style: " << (config.shadingMode == ShadingMode::PBR ? "Realistic" : "Stylized")
                   << " | View: " << debugViewName(config.debugView)
                   << (config.enableWireframe ? " [Wireframe]" : "")
                   << '\n';
+        if (config.profileGPU) {
+            if (!stats.gpuPasses.valid) std::cout << "[GPU passes] pending or unsupported\n";
+            else {
+                std::cout << "[GPU passes] sample " << stats.gpuPasses.frame;
+                for (int i=0;i<GpuProfiler::Count;++i)
+                    std::cout << " | " << GpuProfiler::names[i] << ": " << stats.gpuPasses.ms[i] << " ms";
+                std::cout << '\n';
+            }
+        }
     }
 
     void framebufferSizeCallback(GLFWwindow* window, int width, int height)
@@ -237,7 +317,7 @@ namespace
     void mouseCallback(GLFWwindow* window, double xpos, double ypos)
     {
         auto* state = static_cast<InputState*>(glfwGetWindowUserPointer(window));
-        if (!state || !state->camera)
+        if (!state || !state->camera || !state->cameraCaptured)
             return;
 
         if (state->firstMouse)
@@ -259,7 +339,7 @@ namespace
     void scrollCallback(GLFWwindow* window, double, double yOffset)
     {
         auto* state = static_cast<InputState*>(glfwGetWindowUserPointer(window));
-        if (state && state->camera)
+        if (state && state->camera && state->cameraCaptured)
             state->camera->processMouseScroll(static_cast<float>(yOffset));
     }
 
@@ -267,16 +347,8 @@ namespace
     {
         if (!modelPath.empty())
         {
-            try
-            {
-                scene.loadModel(modelPath);
-                return;
-            }
-            catch (const std::exception& e)
-            {
-                std::cerr << "[Warning] Failed to load model '" << modelPath
-                          << "': " << e.what() << " — falling back to default demo scene.\n";
-            }
+            scene.loadModel(modelPath);
+            return;
         }
         scene.loadDefaultDemo();
     }
@@ -414,8 +486,13 @@ namespace
 
 int main(int argc, char* argv[])
 {
-    const CliOptions options = parseArgs(argc, argv);
+    CliOptions options;
+    try { options = parseArgs(argc, argv); }
+    catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 
+#ifndef RENDERER_HAS_UI
+    if (options.ui) { std::cerr << "Reconfigure with -DRENDERER_ENABLE_UI=ON for --ui\n"; return 1; }
+#endif
     if (!glfwInit())
     {
         std::cerr << "Failed to initialize GLFW\n";
@@ -463,13 +540,15 @@ int main(int argc, char* argv[])
     Camera camera(glm::vec3(0.0f, 0.0f, options.stressObjects > 0 ? 20.0f : 5.0f));
 
     InputState inputState;
-    inputState.camera = &camera;
+    inputState.camera = options.fixedCamera ? nullptr : &camera;
+    inputState.cameraCaptured = !options.fixedCamera && !options.ui;
 
     glfwSetWindowUserPointer(window, &inputState);
     glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
     glfwSetCursorPosCallback(window, mouseCallback);
     glfwSetScrollCallback(window, scrollCallback);
-    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+    if (inputState.cameraCaptured)
+        glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 
     int exitCode = 0;
 
@@ -488,6 +567,17 @@ int main(int argc, char* argv[])
             ? RenderConfig::stylizedPreset()
             : RenderConfig::realisticPreset();
         renderConfig.enableSSAO = options.ssao;
+        renderConfig.ssaoPercent=options.ssaoPercent; renderConfig.ssaoSamples=options.ssaoSamples;
+        renderConfig.profileGPU=options.profileGPU;
+        renderConfig.enableTransmission = !options.noTransmission;
+        renderConfig.enableSSR = options.ssr;
+        renderConfig.enableDedicatedSSR = options.dedicatedSSR;
+        renderConfig.enableTemporalSSR = options.temporalSSR;
+        renderConfig.enableProbes = options.probes;
+        renderConfig.probeSize = options.probeSize;
+        renderConfig.enablePlanar = options.planar;
+        renderConfig.planarPercent = options.planarPercent;
+        renderConfig.ssrSteps = options.ssrSteps;
         renderConfig.enableFXAA = options.fxaa;
         renderConfig.enablePCSS = options.pcss;
         renderConfig.shadowLightAngle = options.shadowLightAngle;
@@ -508,6 +598,10 @@ int main(int argc, char* argv[])
             throw std::runtime_error("Render pipeline validation failed: " + validationReport);
         }
 
+#ifdef RENDERER_HAS_UI
+        std::optional<Editor> editor;
+        if (options.ui) editor.emplace(window);
+#endif
         Scene scene;
         if (!options.recordDemoDir.empty())
         {
@@ -527,6 +621,18 @@ int main(int argc, char* argv[])
         {
             scene.loadGallery(options.sceneName == "neon");
         }
+        else if (options.sceneName == "reflection")
+        {
+            scene.loadReflectionLab();
+        }
+        else if (options.sceneName == "materials")
+        {
+            scene.loadAdvancedMaterialLab();
+        }
+        else if (options.sceneName == "optics")
+        {
+            scene.loadOpticsLab();
+        }
         else if (options.sceneName == "temple")
         {
             scene.loadAncientTemple();
@@ -544,9 +650,17 @@ int main(int argc, char* argv[])
             loadPrimaryScene(scene, options.modelPath);
         }
 
-        camera.lookAt(scene.suggestedCameraPosition(), scene.suggestedCameraTarget());
+        scene.configureImportedView(static_cast<float>(width) / std::max(1,height));
+        if (options.importedProbe) scene.useImportedProbe();
+        if (options.sunIntensity >= 0.0f) {
+            auto sun = scene.directionalLight(); sun.intensity=options.sunIntensity; scene.setDirectionalLight(sun);
+        }
+        const auto eye=options.eye.value_or(scene.suggestedCameraPosition());
+        const auto target=options.target.value_or(scene.suggestedCameraTarget());
+        if (glm::length(eye-target)<1e-6f) throw std::runtime_error("Camera eye and target coincide");
+        camera.lookAt(eye,target);
         const float sceneSpan = glm::length(scene.suggestedCameraPosition() - scene.suggestedCameraTarget());
-        camera.setMovementSpeed(std::max(4.0f, sceneSpan * 0.6f));
+        camera.setMovementSpeed(std::max(0.1f, sceneSpan * 0.6f));
 
         float lastFrame = 0.0f;
         float lastTitleUpdate = 0.0f;
@@ -561,12 +675,22 @@ int main(int argc, char* argv[])
             lastFrame = currentFrame;
 
             glfwPollEvents();
+#ifdef RENDERER_HAS_UI
+            if (editor && inputState.keyJustPressed(window, GLFW_KEY_F10)) {
+                inputState.cameraCaptured = !inputState.cameraCaptured && !options.fixedCamera;
+                inputState.firstMouse = true;
+                glfwSetInputMode(window, GLFW_CURSOR, inputState.cameraCaptured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
+            }
+#endif
             if (options.recordDemoDir.empty())
             {
-                processInput(
-                    window, inputState, camera, scene, renderConfig,
-                    options, renderer.lastStats(), deltaTime
-                );
+                if (!options.fixedCamera && inputState.cameraCaptured)
+                    processInput(
+                        window, inputState, camera, scene, renderConfig,
+                        options, renderer.lastStats(), deltaTime
+                    );
+                else if (!options.ui && glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+                    glfwSetWindowShouldClose(window, GLFW_TRUE);
             }
             else
             {
@@ -603,6 +727,9 @@ int main(int argc, char* argv[])
                 continue;
             }
 
+#ifdef RENDERER_HAS_UI
+            if (editor) editor->begin(scene, camera, renderConfig, renderer.lastStats(), width, height, inputState.cameraCaptured);
+#endif
             const auto updStart = std::chrono::steady_clock::now();
             scene.update(currentFrame, &threadPool);
             const double cpuUpdateMs =
@@ -639,6 +766,9 @@ int main(int argc, char* argv[])
                     std::cerr << "Failed to save screenshot: " << options.screenshotPath << '\n';
             }
 
+#ifdef RENDERER_HAS_UI
+            if (editor) editor->draw();
+#endif
             glfwSwapBuffers(window);
             renderedFrames = nextFrameCount;
 

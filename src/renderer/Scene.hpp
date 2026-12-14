@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,14 @@ struct PointLight
     bool castsShadow = false;
 };
 
+struct ReflectionProbe
+{
+    glm::vec3 center{0.0f, 1.5f, -1.0f};
+    glm::vec3 boxMin{-6.0f, -0.1f, -5.0f};
+    glm::vec3 boxMax{6.0f, 5.0f, 6.0f};
+    float blendDistance = 1.0f;
+};
+
 struct RenderItem
 {
     const Mesh* mesh = nullptr;
@@ -61,6 +70,7 @@ struct RenderItem
     BoundingSphere worldBounds{glm::vec3(0.0f), 0.8660254f};
     bool castsShadow = true;
     bool isStatic = true;
+    bool excludeFromProbe = false; // avoid capturing the reflective receiver itself
 
     // Simple built-in animation parameters for non-static items.
     glm::vec3 basePosition{0.0f};
@@ -78,13 +88,19 @@ public:
     Scene() = default;
 
     void clear();
+    void replaceWith(Scene&& replacement);
     void loadDefaultDemo();
     void loadShowcaseRealistic();
     void loadShowcaseStylized();
     void loadGallery(bool neon);
     void loadCrystalCavern();
     void loadAncientTemple();
+    void loadOpticsLab();
+    void loadReflectionLab();
+    void loadAdvancedMaterialLab();
     void loadModel(const std::string& path);
+    void configureImportedView(float aspect);
+    void useImportedProbe();
     void loadBenchmarkScene(std::size_t objectCount);
 
     void update(float elapsedTime, ThreadPool* threadPool = nullptr);
@@ -98,16 +114,20 @@ public:
     void addRenderItem(const RenderItem& item);
     const std::vector<RenderItem>& items() const;
 
+    void setReflectionProbe(const ReflectionProbe& probe);
+    const std::optional<ReflectionProbe>& reflectionProbe() const { return m_reflectionProbe; }
     void markShadowsDirty();
     std::uint64_t shadowVersion() const;
 
     const glm::vec3& suggestedCameraPosition() const;
     const glm::vec3& suggestedCameraTarget() const;
     float suggestedFarPlane() const;
+    float suggestedNearPlane() const { return m_suggestedNearPlane; }
 
 private:
     void addDefaultPointLights(const glm::vec3& center, float scale);
 
+    std::optional<ReflectionProbe> m_reflectionProbe;
     DirectionalLight m_directionalLight{};
     std::vector<PointLight> m_pointLights;
     std::vector<std::unique_ptr<Mesh>> m_ownedMeshes;
@@ -118,5 +138,7 @@ private:
     glm::vec3 m_suggestedCameraPos{0.0f, 0.0f, 5.0f};
     glm::vec3 m_suggestedCameraTarget{0.0f, 0.0f, 0.0f};
     float m_suggestedFarPlane = 200.0f;
+    float m_suggestedNearPlane = 0.1f;
+    std::optional<ReflectionProbe> m_importedBounds;
     std::uint64_t m_shadowVersion = 1;
 };

@@ -27,6 +27,18 @@ struct RenderConfig
     float exposure = 1.0f;
     float iblIntensity = 1.0f;
     bool enableSSAO = false;
+    int ssaoPercent = 100; // geometry buffer scale; AO buffer is half of this
+    int ssaoSamples = 16;
+    bool profileGPU = false;
+    bool enableTransmission = true; // only affects explicitly transmissive materials
+    bool enableSSR = false; // optional second opaque shading pass
+    int ssrSteps = 32;
+    bool enableDedicatedSSR = false;
+    bool enableTemporalSSR = false;
+    bool enableProbes = false; // cached local specular reflection
+    int probeSize = 128;
+    bool enablePlanar = false;
+    int planarPercent = 100; // capture resolution relative to main framebuffer
     bool enableFXAA = false;
     bool enablePCSS = false;
     float shadowLightAngle = 2.0f; // angular radius in degrees
@@ -79,9 +91,31 @@ struct RenderConfig
         return cfg;
     }
 
+    // Quality changes budgets only; it never silently enables effects.
+    bool applyQualityPreset(const std::string& name)
+    {
+        if (name == "low") { ssaoPercent=50; ssaoSamples=8; ssrSteps=8; planarPercent=50; probeSize=64; bloomLevels=3; }
+        else if (name == "medium") { ssaoPercent=75; ssaoSamples=12; ssrSteps=16; planarPercent=75; probeSize=128; bloomLevels=4; }
+        else if (name == "high") { ssaoPercent=100; ssaoSamples=16; ssrSteps=32; planarPercent=100; probeSize=256; bloomLevels=5; }
+        else if (name == "ultra") { ssaoPercent=100; ssaoSamples=16; ssrSteps=64; planarPercent=100; probeSize=256; bloomLevels=6; }
+        else return false;
+        return true;
+    }
+
     void applyStylePreset(ShadingMode mode)
     {
         const bool ssao = enableSSAO;
+        const int aoPercent = ssaoPercent, aoSamples = ssaoSamples;
+        const bool profile = profileGPU;
+        const bool transmission = enableTransmission;
+        const bool ssr = enableSSR;
+        const int steps = ssrSteps;
+        const bool dedicatedSSR = enableDedicatedSSR;
+        const bool temporalSSR = enableTemporalSSR;
+        const bool probes = enableProbes;
+        const int probeRes = probeSize;
+        const bool planar = enablePlanar;
+        const int planarRes = planarPercent;
         const bool fxaa = enableFXAA;
         const bool pcss = enablePCSS;
         const float lightAngle = shadowLightAngle;
@@ -93,6 +127,16 @@ struct RenderConfig
         *this = (mode == ShadingMode::Toon) ? stylizedPreset() : realisticPreset();
         enableWireframe = wireframe;
         enableSSAO = ssao;
+        ssaoPercent = aoPercent; ssaoSamples = aoSamples; profileGPU = profile;
+        enableTransmission = transmission;
+        enableSSR = ssr;
+        ssrSteps = steps;
+        enableDedicatedSSR = dedicatedSSR;
+        enableTemporalSSR = temporalSSR;
+        enableProbes = probes;
+        probeSize = probeRes;
+        enablePlanar = planar;
+        planarPercent = planarRes;
         enableFXAA = fxaa;
         enablePCSS = pcss;
         shadowLightAngle = lightAngle;
@@ -105,7 +149,7 @@ struct RenderConfig
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (!(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+        if (ssaoPercent < 50 || ssaoPercent > 100 || ssaoSamples < 4 || ssaoSamples > 16 || (probeSize != 64 && probeSize != 128 && probeSize != 256) || planarPercent < 25 || planarPercent > 100 || ssrSteps < 8 || ssrSteps > 64 || !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
             outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
         {
             if (outReason)
@@ -117,6 +161,11 @@ struct RenderConfig
 
     void sanitize()
     {
+        ssrSteps = std::clamp(ssrSteps, 8, 64);
+        ssaoPercent = std::clamp(ssaoPercent,50,100);
+        ssaoSamples = std::clamp(ssaoSamples,4,16);
+        probeSize = probeSize <= 64 ? 64 : (probeSize <= 128 ? 128 : 256);
+        planarPercent = std::clamp(planarPercent, 25, 100);
         shadowLightAngle = (shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ? shadowLightAngle : 2.0f;
         bloomLevels = std::clamp(bloomLevels, 1, 6);
         ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
@@ -143,5 +192,27 @@ struct MaterialParams
     float opacity = 1.0f;
     bool doubleSided = false;
 
-    bool isTransparent() const { return opacity < 0.999f; }
+    // Appended to preserve existing aggregate material initializers.
+    float transmission = 0.0f; // fraction of dielectric diffuse light transmitted
+    float ior = 1.5f;
+    float thickness = 0.5f; // approximate path length in scene units
+    glm::vec3 attenuationColor{1.0f}; // transmittance at attenuationDistance
+    float attenuationDistance = 1.0f;
+    float dispersion = 0.0f; // red/blue IOR offset around green
+
+    bool planarReflection = false; // opt-in horizontal reflector at world y=0
+    float clearcoat = 0.0f;
+    float clearcoatRoughness = 0.12f;
+    float anisotropy = 0.0f;
+    float anisotropyRotation = 0.0f; // radians
+    glm::vec3 sheenColor{0.0f};
+    float sheenRoughness = 0.5f;
+    float iridescence = 0.0f;
+    float iridescenceIOR = 1.3f;
+    float iridescenceThickness = 400.0f; // nanometers
+
+    float alphaCutoff = -1.0f; // negative disables alpha testing
+
+    bool isTransmissive() const { return transmission > 0.0f; }
+    bool isTransparent() const { return opacity < 0.999f || isTransmissive(); }
 };

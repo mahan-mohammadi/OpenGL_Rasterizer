@@ -10,6 +10,7 @@ uniform mat4 uModel;
 uniform mat3 uNormalMatrix;
 uniform mat4 uView;
 uniform mat4 uProjection;
+uniform int uCaptureClip;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
@@ -29,5 +30,7 @@ void main()
     vTangent = uNormalMatrix * aTangent;
     vBitangent = uNormalMatrix * aBitangent;
     vViewDepth = -viewPos4.z;
+    // Hardware clipping discards geometry below the horizontal mirror.
+    gl_ClipDistance[0] = uCaptureClip != 0 ? worldPos.y + 0.001 : 1.0;
     gl_Position = uProjection * viewPos4;
 }

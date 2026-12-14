@@ -6,6 +6,7 @@ in vec3 vWorldPos;
 uniform samplerCube uEnvironmentMap;
 uniform float uRoughness;
 uniform float uResolution;
+uniform int uProbeFilter;
 
 const float PI = 3.14159265359;
 
@@ -56,7 +57,8 @@ void main()
     vec3 R = N;
     vec3 V = R;
 
-    const uint SAMPLE_COUNT = 512u;
+    if (uRoughness <= 0.0) { FragColor = vec4(textureLod(uEnvironmentMap, R, 0.0).rgb, 1.0); return; }
+    uint SAMPLE_COUNT = uProbeFilter != 0 ? 128u : 512u;
     vec3 prefilteredColor = vec3(0.0);
     float totalWeight = 0.0;
 

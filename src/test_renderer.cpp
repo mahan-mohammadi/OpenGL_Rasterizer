@@ -183,6 +183,14 @@ int main()
             // Valid model with missing texture files falls back gracefully
             writeObjWithMissingTexture(tempDir);
             Model fallbackModel((tempDir / "missing_tex.obj").string());
+            require(!fallbackModel.parts().empty(), "Imported mesh parts retained");
+            Scene imported;
+            imported.loadModel((tempDir / "missing_tex.obj").string());
+            require(imported.items().size() == fallbackModel.parts().size(), "One render item per imported mesh");
+            imported.configureImportedView(0.5f);
+            require(imported.suggestedFarPlane() > imported.suggestedNearPlane(), "Imported camera clipping range valid");
+            imported.useImportedProbe();
+            require(imported.reflectionProbe().has_value(), "Imported probe bounds created");
 
             // Missing optional HDR env path falls back to procedural IBL
             Renderer fallbackRenderer(width, height, assetDir, (tempDir / "missing_env.hdr").string());
@@ -250,6 +258,32 @@ int main()
             require(renderer.validatePipeline(aoCfg, &report), "SSAO pipeline validates after resize");
             require(glGetError() == GL_NO_ERROR, "SSAO rendering has no GL errors");
             std::cout << "[PASS] SSAO render, inspection and resize\n";
+
+            // M10.3-M10.5: budgets, material showcase and timestamp integration.
+            {
+                RenderConfig quality = config;
+                require(quality.applyQualityPreset("low"), "Low quality preset recognized");
+                require(quality.ssaoPercent == 50 && quality.ssaoSamples == 8 && quality.ssrSteps == 8,
+                        "Low preset sets work budgets");
+                require(quality.enableSSAO == config.enableSSAO, "Quality does not enable effects");
+                quality.profileGPU = true;
+                quality.enableSSAO = true;
+                quality.applyStylePreset(ShadingMode::PBR);
+                require(quality.profileGPU && quality.ssaoPercent == 50 && quality.ssaoSamples == 8,
+                        "Quality budgets and profiling survive style switch");
+                Scene materials; materials.loadAdvancedMaterialLab();
+                require(materials.items().size() == 17, "Advanced lab has four material pairs");
+                Camera materialCamera(glm::vec3(0,0,5));
+                materialCamera.lookAt(materials.suggestedCameraPosition(),materials.suggestedCameraTarget());
+                for(int i=0;i<5;++i) {
+                    renderer.render(materials,materialCamera,quality,width-1,height-1);
+                    glFinish();
+                }
+                GLint bits=0; glGetQueryiv(GL_TIMESTAMP,GL_QUERY_COUNTER_BITS,&bits);
+                if(bits>0) require(renderer.lastStats().gpuPasses.valid,"Completed timestamp profile available");
+                require(glGetError()==GL_NO_ERROR,"Advanced materials, reduced SSAO and profiling render cleanly");
+                std::cout << "[PASS] Advanced Material Lab, quality budgets and GPU profiling\n";
+            }
 
             RenderConfig aaCfg = config;
             aaCfg.enableFXAA = true;
@@ -386,6 +420,7 @@ int main()
             renderer.render(stylizedShowcase, camera, config, width, height);
             require(renderer.lastStats().visibleItems > 10 && glGetError() == GL_NO_ERROR,
                     "Stylized showcase renders cleanly");
+            require(renderer.lastStats().transmissionCopies == 0, "Legacy scene skips transmission capture");
             std::cout << "[PASS] 7. Realistic & Stylized showcase scenes verified\n";
 
             for (bool neon : {false, true})
@@ -435,6 +470,142 @@ int main()
                 cfg.shadowLightAngle = 0.0f;
                 require(!cfg.validate(), "Invalid PCSS angle rejected");
                 std::cout << "[PASS] Ancient temple and optional directional PCSS\n";
+            }
+
+            {
+                Scene optics;
+                optics.loadOpticsLab();
+                camera.lookAt(optics.suggestedCameraPosition(), optics.suggestedCameraTarget());
+                auto cfg = RenderConfig::realisticPreset();
+                cfg.enableBloom = false;
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.lastStats().transmissionCopies == 1 && renderer.lastStats().transparentItems == 4,
+                        "Optics scene captures opaque HDR once for four glass objects");
+                const auto glass = readFramebufferRGB(width, height);
+                cfg.enableTransmission = false;
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.lastStats().transmissionCopies == 0, "Disabled transmission skips capture");
+                require(meanAbsDiff(glass, readFramebufferRGB(width, height)) > 0.1, "Glass differs from alpha fallback");
+                cfg.enableTransmission = true;
+                renderer.render(optics, camera, cfg, width / 2, height / 2);
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.validatePipeline(cfg) && glGetError() == GL_NO_ERROR, "Transmission survives resize");
+                cfg.applyStylePreset(ShadingMode::Toon);
+                renderer.render(optics, camera, cfg, width, height);
+                require(cfg.enableTransmission && renderer.lastStats().transmissionCopies == 0, "Toon skips transmission capture");
+                std::cout << "[PASS] Optics lab transmission, fallback and resize\n";
+            }
+
+            {
+                Scene reflection;
+                reflection.loadReflectionLab();
+                camera.lookAt(reflection.suggestedCameraPosition(), reflection.suggestedCameraTarget());
+                auto cfg = RenderConfig::realisticPreset();
+                cfg.enableBloom = false;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().ssrCopies == 0 && renderer.lastStats().ssrDraws == 0,
+                        "SSR disabled skips all extra work");
+                const auto baseline = readFramebufferRGB(width, height);
+                cfg.enableSSR = true;
+                cfg.ssrSteps = 32;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().ssrCopies == 1 && renderer.lastStats().ssrDraws > 0 &&
+                        renderer.lastStats().transmissionCopies == 0 && glGetError() == GL_NO_ERROR,
+                        "SSR captures once and re-shades glossy opaque items");
+                require(meanAbsDiff(baseline, readFramebufferRGB(width, height)) > 0.1,
+                        "SSR changes reflected scene radiance");
+                renderer.render(reflection, camera, cfg, width / 2, height / 2);
+                renderer.render(reflection, camera, cfg, width, height);
+                require(glGetError() == GL_NO_ERROR && renderer.validatePipeline(cfg), "SSR survives resize");
+                cfg.enableSSR = false;
+                cfg.enablePlanar = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 1 && renderer.lastStats().planarDraws > 0 &&
+                        renderer.lastStats().ssrCopies == 0 && glGetError() == GL_NO_ERROR,
+                        "Planar captures once without SSR");
+                require(meanAbsDiff(baseline, readFramebufferRGB(width, height)) > 0.1,
+                        "Planar capture changes floor radiance");
+                cfg.enableSSR = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 1 && renderer.lastStats().ssrDraws == 3 &&
+                        glGetError() == GL_NO_ERROR, "Hybrid SSR excludes the three planar receivers");
+                cfg.planarPercent = 50;
+                renderer.render(reflection, camera, cfg, width / 2, height / 2);
+                cfg.planarPercent = 100;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 1 && glGetError() == GL_NO_ERROR,
+                        "Planar survives resize and resolution change");
+                cfg.enableSSR = false;
+                cfg.enablePlanar = false;
+                cfg.enableProbes = true;
+                cfg.probeSize = 64;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeActive && renderer.lastStats().probeFaces == 6 &&
+                        renderer.lastStats().probeDraws >= 36 && glGetError() == GL_NO_ERROR,
+                        "Local probe captures and filters all six faces");
+                require(meanAbsDiff(baseline, readFramebufferRGB(width, height)) > 0.1,
+                        "Local probe changes specular radiance");
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeActive && renderer.lastStats().probeFaces == 0 &&
+                        renderer.lastStats().probeDraws == 0, "Static probe reuses cached radiance");
+                reflection.markShadowsDirty();
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeFaces == 6, "Scene revision invalidates probe");
+                cfg.enablePlanar = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().probeActive && renderer.lastStats().planarCaptures == 1 &&
+                        renderer.lastStats().probeFaces == 0 && glGetError() == GL_NO_ERROR,
+                        "Planar and cached probe coexist");
+                cfg.enableDedicatedSSR = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().dedicatedSSR && renderer.lastStats().hizPasses > 1 &&
+                        renderer.lastStats().ssrCopies == 1 && renderer.lastStats().ssrDraws == 0 &&
+                        renderer.lastStats().probeFaces == 0 && renderer.lastStats().planarCaptures == 1 &&
+                        glGetError() == GL_NO_ERROR, "Dedicated SSR coexists with planar and cached probe without re-shading");
+                renderer.render(reflection, camera, cfg, width / 2 + 1, height / 2 + 1);
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().dedicatedSSR && renderer.validatePipeline(cfg) &&
+                        glGetError() == GL_NO_ERROR, "Dedicated SSR survives odd-size resize");
+                cfg.enableTemporalSSR = true;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().temporalSSR && !renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR cold start");
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().temporalSSR && renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR history available on next frame");
+                renderer.render(reflection, camera, cfg, width / 2 + 1, height / 2 + 1);
+                require(renderer.lastStats().temporalSSR && !renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR resets on resize");
+                renderer.render(reflection, camera, cfg, width, height);
+                renderer.render(reflection, camera, cfg, width, height);
+                reflection.markShadowsDirty();
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().temporalSSR && !renderer.lastStats().ssrHistory &&
+                        glGetError() == GL_NO_ERROR, "Temporal SSR resets on scene revision");
+                cfg.enableTemporalSSR = false;
+                renderer.render(reflection, camera, cfg, width, height);
+                require(renderer.lastStats().dedicatedSSR && !renderer.lastStats().temporalSSR &&
+                        !renderer.lastStats().ssrHistory && glGetError() == GL_NO_ERROR,
+                        "Temporal SSR optional; dedicated path retained");
+                cfg.enableDedicatedSSR = false;
+                cfg.enableSSR = true;
+                Scene optics;
+                optics.loadOpticsLab();
+                camera.lookAt(optics.suggestedCameraPosition(), optics.suggestedCameraTarget());
+                renderer.render(optics, camera, cfg, width, height);
+                require(renderer.lastStats().planarCaptures == 0 && !renderer.lastStats().probeActive,
+                        "No planar or local probe capture without scene support");
+                require(renderer.lastStats().ssrCopies == 1 && renderer.lastStats().transmissionCopies == 1 &&
+                        glGetError() == GL_NO_ERROR, "SSR and transmission capture in the correct order");
+                cfg.applyStylePreset(ShadingMode::Toon);
+                renderer.render(optics, camera, cfg, width, height);
+                require(cfg.enableSSR && cfg.ssrSteps == 32 && renderer.lastStats().ssrCopies == 0,
+                        "Toon skips SSR and preserves settings");
+                cfg.ssrSteps = 0;
+                require(!cfg.validate(), "Invalid SSR step count rejected");
+                cfg.sanitize();
+                require(cfg.ssrSteps == 8, "SSR step count clamped");
+                std::cout << "[PASS] SSR reflection lab, resize, transmission and style compatibility\n";
             }
 
             // 8. Transparency back-to-front sorting + point-light shadow cubemaps + CSM

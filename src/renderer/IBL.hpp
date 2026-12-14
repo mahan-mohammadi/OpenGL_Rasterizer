@@ -33,6 +33,7 @@ public:
         int viewportHeight
     );
 
+    bool prefilterProbe(GLuint source, GLuint target, int size) const;
     void bind(const Shader& sceneShader) const;
     void unbind() const;
 

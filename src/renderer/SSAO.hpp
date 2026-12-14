@@ -9,7 +9,7 @@ public:
     explicit SSAO(const std::string& assets);
     void resize(int width, int height);
     void beginGeometry(const glm::mat4& view, const glm::mat4& projection);
-    void evaluate(const glm::mat4& projection, float radius, float strength);
+    void evaluate(const glm::mat4& projection, float radius, float strength, int samples = 16);
     const Shader& geometryShader() const { return m_geometry; }
     GLuint texture() const { return m_ao[1].get(); }
     bool valid() const;
