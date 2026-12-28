@@ -1,0 +1,23 @@
+name: Linux Build and Renderer Tests
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  linux-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ libglfw3-dev libassimp-dev libglm-dev libstb-dev libopenexr-dev libgl1-mesa-dev xvfb
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DRENDERER_ENABLE_UI=OFF
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test (Mesa software OpenGL)
+        run: xvfb-run -a ctest --test-dir build --output-on-failure
