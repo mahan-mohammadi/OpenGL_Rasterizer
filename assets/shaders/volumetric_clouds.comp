@@ -1,0 +1,14 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(rgba16f,binding=0) uniform image2D img0;
+layout(rgba16f,binding=1) writeonly uniform image2D img1;
+layout(rgba16f,binding=2) readonly uniform image2D cloudImage;
+layout(rgba16f,binding=3) readonly uniform image2D smokeImage;
+uniform ivec2 uSize; uniform float uTime; uniform int uSteps; uniform int uComposite; uniform int uMode;
+float hash3(vec3 p){p=fract(p*0.3183099+vec3(.1));p*=17.;return fract(p.x*p.y*p.z*(p.x+p.y+p.z));}
+float noise3(vec3 p){vec3 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(mix(hash3(i),hash3(i+vec3(1,0,0)),f.x),mix(hash3(i+vec3(0,1,0)),hash3(i+vec3(1,1,0)),f.x),f.y),mix(mix(hash3(i+vec3(0,0,1)),hash3(i+vec3(1,0,1)),f.x),mix(hash3(i+vec3(0,1,1)),hash3(i+vec3(1,1,1)),f.x),f.y),f.z);}
+void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy);if(any(greaterThanEqual(p,uSize)))return;
+ if(uComposite!=0){vec2 uv=(vec2(p)+.5)/vec2(uSize);ivec2 cs=imageSize(cloudImage);ivec2 cp=clamp(ivec2(uv*vec2(cs)),ivec2(0),cs-1);vec4 scene=imageLoad(img0,p),cloud=imageLoad(cloudImage,cp),smoke=imageLoad(smokeImage,cp);vec3 c=smoke.rgb+cloud.rgb*smoke.a+scene.rgb*cloud.a*smoke.a;imageStore(img1,p,vec4(c,scene.a));return;}
+ vec2 uv=(vec2(p)+.5)/vec2(uSize); vec3 ray=normalize(vec3((uv-.5)*vec2(1.7,1.0),1.0)); float trans=1.;vec3 accum=vec3(0);float t=0.0;
+ for(int i=0;i<uSteps;i++){vec3 q=vec3(ray.x*t*0.22+uTime*.012,0.32+ray.y*t*.15,ray.z*t*.22);float d=noise3(q*3.2)*.65+noise3(q*8.1)*.25;float envelope=smoothstep(0.0,0.18,t)*(1.0-smoothstep(1.2,1.8,t));float density=uMode==0?smoothstep(.54,.78,d)*envelope:smoothstep(.48,.72,noise3(q*5.4+vec3(0,uTime*.08,0)))*envelope*0.7;float a=1.0-exp(-density*(uMode==0?.11:.17));vec3 light=uMode==0?mix(vec3(.32,.38,.48),vec3(1.0,.88,.72),clamp(0.5+ray.y*.4,0.,1.)):vec3(.28,.30,.33);accum+=trans*a*light;trans*=1.-a;t+=1.8/float(max(uSteps,1));}
+ imageStore(img0,p,vec4(accum,trans));}

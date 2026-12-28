@@ -1,0 +1,12 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(rgba16f,binding=0) readonly uniform image2D srcImage;
+layout(rgba16f,binding=1) writeonly uniform image2D dstImage;
+uniform sampler2D uDepth;uniform ivec2 uSize;uniform int uSamples;
+uniform mat4 uInverseViewProjection;uniform mat4 uPreviousViewProjection;
+void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy);if(any(greaterThanEqual(p,uSize)))return;
+ vec2 uv=(vec2(p)+.5)/vec2(uSize);float depth=texelFetch(uDepth,p,0).r;
+ vec4 clip=vec4(uv*2.-1.,depth*2.-1.,1.);vec4 world=uInverseViewProjection*clip;world/=max(abs(world.w),1e-6);
+ vec4 prev=uPreviousViewProjection*world;vec2 prevUv=prev.xy/max(abs(prev.w),1e-6)*.5+.5;vec2 velocity=uv-prevUv;
+ vec3 sum=vec3(0);float n=0.;for(int i=0;i<uSamples;i++){float t=float(i)/float(max(1,uSamples-1))-.5;ivec2 q=ivec2(clamp((uv-velocity*t)*vec2(uSize),vec2(0),vec2(uSize-1)));sum+=imageLoad(srcImage,q).rgb;n+=1.;}
+ vec4 c=imageLoad(srcImage,p);imageStore(dstImage,p,vec4(sum/max(n,1.),c.a));}

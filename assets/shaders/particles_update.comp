@@ -1,0 +1,7 @@
+#version 430 core
+layout(local_size_x=128) in;
+layout(std430,binding=0) buffer ParticleData{vec4 particle[];};
+uniform float uDeltaTime;uniform float uTime;uniform int uCount;
+void main(){uint i=gl_GlobalInvocationID.x;if(i>=uint(uCount))return;vec4 pos=particle[i*2],vel=particle[i*2+1];
+ if(pos.w<=0.0){float fi=float(i);pos=vec4(sin(fi*12.9898)*.25,fract(fi*.618)*1.2,cos(fi*7.233)*.25,1.);vel=vec4(sin(fi*2.1)*.12,.35+fract(fi*.37)*.55,cos(fi*1.7)*.12,0.);}
+ vel.y-=.22*uDeltaTime;pos.xyz+=vel.xyz*uDeltaTime;pos.w-=uDeltaTime*(.12+fract(float(i)*.17)*.15);if(pos.w<=0.0)pos.w=0.;particle[i*2]=pos;particle[i*2+1]=vel;}

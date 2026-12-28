@@ -1,0 +1,15 @@
+{
+  "builtin": "forest",
+  "quality": "high",
+  "focus": 22,
+  "aperture": 2,
+  "fov": 48,
+  "fog_density": 0.045,
+  "flags": [
+    "cinematic",
+    "ssao",
+    "fxaa",
+    "bloom-pyramid",
+    "pcss"
+  ]
+}

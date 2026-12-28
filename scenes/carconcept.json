@@ -1,0 +1,12 @@
+{
+  "model": "assets/external/khronos/Models/CarConcept/glTF-Binary/CarConcept.glb",
+  "quality": "medium",
+  "sun_intensity": 2.0,
+  "ibl_intensity": 1.0,
+  "flags": [
+    "ssao",
+    "fxaa",
+    "profile-gpu",
+    "stats"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "model": "assets/external/khronos/Models/Sponza/glTF/Sponza.gltf",
+  "quality": "medium",
+  "sun_intensity": 2.0,
+  "ibl_intensity": 1.0,
+  "flags": [
+    "ssao",
+    "fxaa",
+    "profile-gpu",
+    "stats"
+  ]
+}

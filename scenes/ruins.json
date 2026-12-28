@@ -1,0 +1,15 @@
+{
+  "builtin": "ruins",
+  "quality": "high",
+  "focus": 22,
+  "aperture": 2,
+  "fov": 48,
+  "fog_density": 0.028,
+  "flags": [
+    "cinematic",
+    "ssao",
+    "fxaa",
+    "bloom-pyramid",
+    "pcss"
+  ]
+}

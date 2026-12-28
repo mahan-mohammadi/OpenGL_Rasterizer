@@ -1,0 +1,15 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(rg32f,binding=0) readonly uniform image2D srcImage;
+layout(rg32f,binding=1) writeonly uniform image2D dstImage;
+uniform int uResolution; uniform int uHorizontal; uniform int uStage; uniform int uLog2; uniform int uInverse; uniform float uNormalize;
+int reverseBits(int v,int bits){int r=0;for(int i=0;i<bits;i++){r=(r<<1)|(v&1);v>>=1;}return r;}
+void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy);if(any(greaterThanEqual(p,ivec2(uResolution))))return;
+ int axis=uHorizontal!=0?p.x:p.y;
+ if(uStage<0){int qAxis=reverseBits(axis,uLog2);ivec2 q=p;if(uHorizontal!=0)q.x=qAxis;else q.y=qAxis;imageStore(dstImage,p,imageLoad(srcImage,q));return;}
+ int bit=1<<uStage;int local=axis&((bit<<1)-1);int base=axis&(~((bit<<1)-1));int low=base+(local&(bit-1));int high=low+bit;
+ ivec2 q0=p,q1=p;if(uHorizontal!=0){q0.x=low;q1.x=high;}else{q0.y=low;q1.y=high;}
+ vec2 a=imageLoad(srcImage,q0).rg,b=imageLoad(srcImage,q1).rg;
+ float angle=(uInverse!=0?1.0:-1.0)*6.28318530718*float(local& (bit-1))/float(bit<<1);vec2 w=vec2(cos(angle),sin(angle));
+ vec2 v=vec2(b.x*w.x-b.y*w.y,b.x*w.y+b.y*w.x);
+ vec2 outv=(local&bit)==0?a+v:a-v;imageStore(dstImage,p,vec4(outv*uNormalize,0,0));}

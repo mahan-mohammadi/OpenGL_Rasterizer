@@ -1,0 +1,13 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8,local_size_z=1) in;
+layout(std430,binding=0) buffer ClipVertices { vec4 vertices[]; };
+uniform vec3 uCamera; uniform int uSide; uniform int uLevels;
+void main(){ ivec3 id=ivec3(gl_GlobalInvocationID); if(id.x>=uSide||id.y>=uSide||id.z>=uLevels)return;
+ int level=id.z; float spacing=exp2(float(level)); float halfSide=float(uSide-1)*0.5;
+ vec2 snapped=floor(uCamera.xz/spacing)*spacing; vec2 local=vec2(id.xy)-halfSide; vec2 p=snapped+local*spacing;
+ float radius=max(abs(local.x),abs(local.y));
+ if(level>0){float inner=24.0+8.0*float(level);float innerMorph=1.0-smoothstep(inner,inner+8.0,radius);float outerMorph=smoothstep(48.0,64.0,radius);
+  vec2 fine=round(p/(spacing*.5))*(spacing*.5),coarse=round(p/(spacing*2.0))*(spacing*2.0);p=mix(p,fine,innerMorph);p=mix(p,coarse,outerMorph);}
+ float h=2.5*sin(p.x*0.018)*cos(p.y*0.021)+0.7*sin(p.x*0.071+p.y*0.033);
+ uint index=uint(level*uSide*uSide+id.y*uSide+id.x); vertices[index]=vec4(p.x,h,p.y,spacing);
+}

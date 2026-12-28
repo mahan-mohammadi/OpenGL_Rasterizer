@@ -1,0 +1,12 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(rgba16f,binding=0) readonly uniform image2D srcImage;
+layout(rgba16f,binding=1) writeonly uniform image2D dstImage;
+uniform sampler2D uSSSMask;uniform sampler2D uDepth;uniform ivec2 uSize;uniform int uRadius;uniform int uAxis;
+void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy);if(any(greaterThanEqual(p,uSize)))return;vec4 center=imageLoad(srcImage,p);float mask=texelFetch(uSSSMask,p,0).a;
+ if(mask<=0.001){imageStore(dstImage,p,center);return;}float d0=texelFetch(uDepth,p,0).r;vec3 sum=center.rgb*.4;float wsum=.4;
+ ivec2 axis=uAxis==0?ivec2(1,0):ivec2(0,1);
+ for(int i=1;i<=uRadius;i++){float spatial=exp(-float(i*i)*.22);ivec2 a=clamp(p+axis*i,ivec2(0),uSize-1),b=clamp(p-axis*i,ivec2(0),uSize-1);
+ float da=texelFetch(uDepth,a,0).r,db=texelFetch(uDepth,b,0).r;float wa=spatial*exp(-abs(da-d0)*900.0)*texelFetch(uSSSMask,a,0).a;float wb=spatial*exp(-abs(db-d0)*900.0)*texelFetch(uSSSMask,b,0).a;
+ sum+=imageLoad(srcImage,a).rgb*wa*.3+imageLoad(srcImage,b).rgb*wb*.3;wsum+=.3*(wa+wb);}
+ vec3 blurred=sum/max(wsum,1e-5);imageStore(dstImage,p,vec4(mix(center.rgb,blurred,mask*.65),center.a));}

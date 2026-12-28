@@ -1,0 +1,14 @@
+#version 430 core
+layout(local_size_x=8,local_size_y=8) in;
+layout(rg32f,binding=0) writeonly uniform image2D spectrum;
+uniform int uResolution;uniform float uTime;
+float hash(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+vec2 gaussian(vec2 p){float u=max(hash(p),1e-6),v=hash(p+vec2(19.19,73.73));float r=sqrt(-2.0*log(u)),a=6.2831853*v;return r*vec2(cos(a),sin(a));}
+float phillips(vec2 k){float k2=dot(k,k);if(k2<1e-8)return 0.0;vec2 wind=normalize(vec2(.82,.57));float L=18.0*18.0/9.81;float alignment=dot(normalize(k),wind);float damping=.001;return .0008*exp(-1.0/(k2*L*L))*alignment*alignment*exp(-k2*L*L*damping*damping)/(k2*k2);}
+vec2 cmul(vec2 a,vec2 b){return vec2(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);}
+void main(){ivec2 p=ivec2(gl_GlobalInvocationID.xy);if(any(greaterThanEqual(p,ivec2(uResolution))))return;
+ int n=uResolution;ivec2 mirror=ivec2((n-p.x)%n,(n-p.y)%n);vec2 k=vec2(p.x<=n/2?p.x:p.x-n,p.y<=n/2?p.y:p.y-n)*6.2831853/float(n);
+ vec2 km=vec2(mirror.x<=n/2?mirror.x:mirror.x-n,mirror.y<=n/2?mirror.y:mirror.y-n)*6.2831853/float(n);
+ vec2 h0=gaussian(vec2(p))*sqrt(phillips(k)*.5);vec2 h0m=gaussian(vec2(mirror))*sqrt(phillips(km)*.5);
+ float omega=sqrt(9.81*length(k));float phase=omega*uTime;vec2 epos=vec2(cos(phase),sin(phase)),eneg=vec2(cos(phase),-sin(phase));
+ vec2 h=cmul(h0,epos)+cmul(vec2(h0m.x,-h0m.y),eneg);imageStore(spectrum,p,vec4(h,0,0));}
