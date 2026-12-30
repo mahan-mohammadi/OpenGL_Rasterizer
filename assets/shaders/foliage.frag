@@ -33,19 +33,19 @@ void main()
     bool isTrunk = (vTexCoord.x < -0.5);
     vec3 color = vec3(0.0);
 
-    // Physical cool-sky / warm-ground hemisphere fill (lifted slightly for translucent conifer canopy scatter).
-    vec3 skyAmb = vec3(0.18, 0.24, 0.36) * (0.50 + 0.50 * N.y);
-    vec3 groundAmb = vec3(0.09, 0.085, 0.065) * (0.5 - 0.5 * N.y);
+    // Physical cool-sky / warm-ground hemisphere fill (keeps conifers rich spruce-green in shadow).
+    vec3 skyAmb = vec3(0.30, 0.40, 0.54) * (0.55 + 0.45 * N.y);
+    vec3 groundAmb = vec3(0.14, 0.135, 0.10) * (0.5 - 0.5 * N.y);
     vec3 hemiAmb = skyAmb + groundAmb;
 
     if (isTrunk)
     {
         // Dark, rough furrowed conifer bark (roughness ~0.90-0.95).
         float barkNoise = fbm2D(vec2(atan(vLocalPos.z, vLocalPos.x) * 4.0, vLocalPos.y * 14.0), 3);
-        vec3 barkAlb = mix(vec3(0.065, 0.050, 0.038), vec3(0.135, 0.105, 0.078), barkNoise);
+        vec3 barkAlb = mix(vec3(0.11, 0.085, 0.062), vec3(0.20, 0.155, 0.115), barkNoise);
         float NdotL = max(dot(N, L), 0.0);
-        float trunkAO = mix(0.38, 0.72, vHeightMask);
-        color = barkAlb * (hemiAmb * trunkAO + NdotL * uSunColor * uSunIntensity * 0.72 * trunkAO);
+        float trunkAO = mix(0.55, 0.85, vHeightMask);
+        color = barkAlb * (hemiAmb * trunkAO + NdotL * uSunColor * uSunIntensity * 0.78 * trunkAO);
     }
     else
     {

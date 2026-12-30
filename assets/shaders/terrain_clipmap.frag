@@ -183,11 +183,11 @@ void main()
     float NdotL = max(dot(N, L), 0.0);
     float shadow = computeCascadeShadow(vWorldPos, N, L);
 
-    // Physical cool-sky / warm-ground hemisphere fill matching Phase 1-4.
-    float ao = clamp(1.0 - flowMask * 0.34 - slope * 0.20, 0.32, 1.0);
-    vec3 skyAmb = vec3(0.11, 0.17, 0.29) * (0.45 + 0.55 * N.y);
-    vec3 groundAmb = vec3(0.055, 0.05, 0.042) * (0.5 - 0.5 * N.y);
-    vec3 ambient = (skyAmb + groundAmb) * albedo * ao;
+    // Physical cool-sky / warm-ground hemisphere fill (prevents crushed pure-black north cliffs).
+    float ao = clamp(1.0 - flowMask * 0.28 - slope * 0.14, 0.48, 1.0);
+    vec3 skyAmb = vec3(0.24, 0.34, 0.52) * (0.50 + 0.50 * N.y);
+    vec3 groundAmb = vec3(0.11, 0.10, 0.085) * (0.5 - 0.5 * N.y);
+    vec3 ambient = (skyAmb + groundAmb) * max(albedo, vec3(0.05)) * ao;
 
     // GGX specular for sunlit wet shore, snow, and exposed quartz rock faces.
     float a = max(roughness * roughness, 0.03);

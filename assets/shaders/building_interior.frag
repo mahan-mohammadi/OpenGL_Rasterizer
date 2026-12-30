@@ -116,8 +116,8 @@ vec3 traceInteriorRoom(vec2 cellUV, vec3 viewTangent, float roomSeed, bool isRet
             roomCol += lightCol * 0.32;
     }
 
-    float depthFade = exp(-tHit * 0.68);
-    vec3 interior = roomCol * (0.08 + 0.48 * isLit * lightCol * 0.65) * depthFade;
+    float depthFade = exp(-tHit * 0.42);
+    vec3 interior = roomCol * (0.20 + 0.62 * isLit * lightCol * 0.78) * depthFade;
 
     // Varied-height Venetian blinds (only on office floors, distance-safe to avoid moire).
     if (!isRetail)
@@ -143,19 +143,36 @@ void main()
     float partKind = floor(fract(vSeed) * 10.0 + 0.5); // 0=tower, 1=podium, 2=concrete trim, 3=metal/HVAC
     bool isRoof = abs(vLocalNormal.y) > 0.6;
 
-    // Physical daylight sky hemisphere vs. warm bounce ground fill (cool shadow contrast).
-    vec3 skyAmb = vec3(0.11, 0.17, 0.29) * (0.45 + 0.55 * N.y);
-    vec3 groundAmb = vec3(0.06, 0.055, 0.05) * (0.5 - 0.5 * N.y);
+    // Physical daylight sky hemisphere vs. warm bounce ground fill (cool shadow contrast without crushing black).
+    vec3 skyAmb = vec3(0.20, 0.29, 0.45) * (0.48 + 0.52 * N.y);
+    vec3 groundAmb = vec3(0.11, 0.10, 0.085) * (0.5 - 0.5 * N.y);
     vec3 hemiAmb = skyAmb + groundAmb;
 
     vec3 color = vec3(0.0);
 
     // Height above building/podium base & world ground for dampness/contact AO.
     float heightAboveWater = max(vWorldPos.y - uWaterLevel, 0.0);
-    float contactAO = mix(0.62, 1.0, smoothstep(0.0, 2.2, vLocalPos.y + vScale.y * 0.5));
+    float contactAO = mix(0.66, 1.0, smoothstep(0.0, 2.2, vLocalPos.y + vScale.y * 0.5));
     float dampZone = 1.0 - smoothstep(1.2, 3.6, heightAboveWater);
 
-    if (partKind >= 4.5)
+    if (partKind >= 5.5)
+    {
+        // Weathered geological boulders & coastal rock outcrops (matches terrain_clipmap.frag strata)
+        vec3 triW = pow(abs(N), vec3(4.0));
+        triW /= max(triW.x + triW.y + triW.z, 1e-4);
+        float rx = fbm2D(vec2(vWorldPos.z * 0.85, vWorldPos.y * 1.45), 3);
+        float ry = fbm2D(vWorldPos.xz * 0.75, 3);
+        float rz = fbm2D(vec2(vWorldPos.x * 0.85, vWorldPos.y * 1.45), 3);
+        float rockN = rx * triW.x + ry * triW.y + rz * triW.z;
+        float strata = sin(vWorldPos.y * 3.2 + rockN * 4.5) * 0.5 + 0.5;
+        vec3 rockAlb = mix(vFacadeTint * 0.78, vFacadeTint * 1.28, mix(rockN, strata, 0.35));
+        float wet = 1.0 - smoothstep(0.0, 1.35, heightAboveWater);
+        rockAlb *= mix(1.0, 0.52, wet);
+        float rough = mix(mix(0.76, 0.94, rockN), 0.22, wet);
+        vec3 spec = evalGGX(N, V, L, rough, vec3(0.04), NdotL, shadow);
+        color = rockAlb * (hemiAmb + NdotL * shadow * uSunColor * uSunIntensity * 0.88) + spec;
+    }
+    else if (partKind >= 4.5)
     {
         // Concrete sidewalks & plaza paving tiles with expansion-joint grid & subtle dirt variation
         vec2 pUV = vWorldPos.xz;
@@ -256,13 +273,13 @@ void main()
         vec2 cellId = floor(cellCoord);
         vec2 cellF = fract(cellCoord);
 
-        // Mullions & spandrels: narrower anodized frames on curtain-wall towers & retail glazing.
+        // Mullions & spandrels: sleeker anodized frames on curtain-wall towers & retail glazing.
         float frameX = isRetail
-            ? step(0.055, cellF.x) * step(cellF.x, 0.945)
-            : step(0.095, cellF.x) * step(cellF.x, 0.905);
+            ? step(0.045, cellF.x) * step(cellF.x, 0.955)
+            : step(0.055, cellF.x) * step(cellF.x, 0.945);
         float frameY = isRetail
-            ? step(0.08, cellF.y) * step(cellF.y, 0.92)
-            : step(0.16, cellF.y) * step(cellF.y, 0.86);
+            ? step(0.06, cellF.y) * step(cellF.y, 0.94)
+            : step(0.10, cellF.y) * step(cellF.y, 0.90);
         float isWindow = frameX * frameY;
 
         float roomSeed = hash12(cellId + vec2(bldgSeed * 17.3, bldgSeed * 5.9));
@@ -270,7 +287,7 @@ void main()
         if (isWindow > 0.5)
         {
             // Slight per-pane normal warp so glass curtain walls break up sky reflections naturally.
-            vec2 paneTilt = (vec2(hash12(cellId * 1.9 + bldgSeed), hash12(cellId * 3.1 + bldgSeed + 7.7)) - 0.5) * 0.032;
+            vec2 paneTilt = (vec2(hash12(cellId * 1.9 + bldgSeed), hash12(cellId * 3.1 + bldgSeed + 7.7)) - 0.5) * 0.042;
             vec3 glassN = normalize(N + localT * paneTilt.x + localB * paneTilt.y);
 
             vec3 viewLocal = normalize(vec3(
@@ -280,27 +297,27 @@ void main()
             ));
             vec3 interior = traceInteriorRoom(cellCoord, viewLocal, roomSeed, isRetail);
 
-            // Subtle dark green/blue architectural low-E glazing tint.
-            vec3 glassTint = mix(vec3(0.68, 0.78, 0.80), vec3(0.58, 0.72, 0.76), fract(bldgSeed * 0.37));
+            // Subtle cool architectural low-E glazing tint.
+            vec3 glassTint = mix(vec3(0.74, 0.84, 0.88), vec3(0.66, 0.78, 0.84), fract(bldgSeed * 0.37));
             interior *= glassTint;
 
-            // Crisp Fresnel reflection of Rayleigh/Mie sky dome at very low roughness (~0.03-0.07).
+            // Crisp Fresnel reflection of Rayleigh/Mie sky dome at very low roughness (~0.025-0.065).
             float NdotV = max(dot(glassN, V), 0.0);
-            float fresnel = 0.045 + 0.955 * pow(1.0 - NdotV, 5.0);
+            float fresnel = 0.06 + 0.94 * pow(1.0 - NdotV, 4.5);
             vec3 R = reflect(-V, glassN);
             vec3 skyRefl = evalAtmosphericSky(
-                vec3(R.x, max(R.y, 0.02), R.z), L, uSunColor, uRayleighScale, uMieScale
-            ) * 0.82 * glassTint;
+                vec3(R.x, max(R.y, 0.04), R.z), L, uSunColor, uRayleighScale, uMieScale
+            ) * 1.18 * glassTint;
 
             float glassRough = mix(0.025, 0.065, hash12(cellId + 31.7));
             vec3 spec = evalGGX(glassN, V, L, glassRough, vec3(0.045), max(dot(glassN, L), 0.0), shadow);
 
-            color = mix(interior, skyRefl, clamp(fresnel * 0.92 + 0.10, 0.10, 0.92)) + spec * 1.25;
+            color = mix(interior, skyRefl, clamp(fresnel * 0.82 + 0.22, 0.22, 0.92)) + spec * 1.25;
         }
         else
         {
             // Physical precast concrete panel / anodized mullion frame
-            bool isMullionEdge = (cellF.x < 0.13 || cellF.x > 0.87);
+            bool isMullionEdge = (cellF.x < 0.095 || cellF.x > 0.905);
             float panelMacro = hash12(cellId * 0.5 + bldgSeed * 2.3);
             float fineNoise = fbm2D(faceUV * 1.1 + bldgSeed * 11.0, 3);
             // Vertical rainwater streak grime under spandrel ledges/sills

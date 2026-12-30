@@ -26,21 +26,20 @@ void main()
 
     if (kind > 0.5)
     {
-        // Soft glowing spark / sea spray / dust mote particle.
-        float glow = exp(-r * r * 5.2) * vColorLife.a;
-        vec3 col = vColorLife.rgb * glow * 2.2;
+        // Subtle sunlit atmospheric dust mote / sea spray (never distracting white blobs).
+        float glow = exp(-r * r * 6.0) * vColorLife.a * 0.22;
+        vec3 col = vColorLife.rgb * glow * 0.85;
         FragColor = vec4(col, glow);
-        float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-        BrightColor = (lum > uBloomThreshold * 0.5) ? vec4(min(col, vec3(4.0)), 1.0) : vec4(0.0);
+        BrightColor = vec4(0.0);
         return;
     }
 
-    // Volumetric Smoke puff: procedural FBM erosion + directional sun self-shadowing.
+    // Subtle rooftop steam / vapor wisp.
     vec2 nUV = vUV * 1.45 + vec2(seed * 7.3, -uTime * 0.18 + seed * 3.1);
     float f = fbm2D(nUV, 4);
     float radial = smoothstep(1.0, 0.15, r);
-    float density = smoothstep(0.22, 0.70, f * 0.95 + radial * 0.60) * radial;
-    float alpha = density * vColorLife.a * 0.68;
+    float density = smoothstep(0.28, 0.78, f * 0.95 + radial * 0.55) * radial;
+    float alpha = density * vColorLife.a * 0.22;
     if (alpha < 0.01) discard;
 
     // Approximate volumetric light gradient toward sun direction.

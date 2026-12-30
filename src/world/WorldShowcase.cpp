@@ -478,12 +478,12 @@ void WorldShowcase::buildCityMeshes()
     m_smokeEmitters.clear();
 
     const std::array<glm::vec3, 6> palettes = {
-        glm::vec3(0.50f, 0.51f, 0.53f), // cool precast concrete
-        glm::vec3(0.57f, 0.53f, 0.48f), // warm travertine / limestone
-        glm::vec3(0.30f, 0.34f, 0.39f), // dark anodized slate
-        glm::vec3(0.62f, 0.59f, 0.54f), // architectural light concrete
-        glm::vec3(0.38f, 0.41f, 0.45f), // brushed grey steel
-        glm::vec3(0.45f, 0.41f, 0.37f)  // muted terracotta/granite
+        glm::vec3(0.36f, 0.38f, 0.41f), // cool architectural precast concrete
+        glm::vec3(0.42f, 0.39f, 0.35f), // warm travertine / limestone
+        glm::vec3(0.24f, 0.28f, 0.33f), // dark anodized slate
+        glm::vec3(0.46f, 0.44f, 0.40f), // muted architectural concrete
+        glm::vec3(0.30f, 0.33f, 0.37f), // brushed grey steel
+        glm::vec3(0.38f, 0.34f, 0.30f)  // muted terracotta/granite
     };
 
     auto pushBox = [&](const glm::vec3& center, const glm::vec3& size,
@@ -542,55 +542,58 @@ void WorldShowcase::buildCityMeshes()
                         {w * 0.62f, wh, d * 0.66f}, tint * 0.94f, seed + 3.0f, 0.0f);
             }
 
-            // 4. Protruding floor-slab edges / balcony bands on residential/mid-rise towers
+            // 4. Subtle floor-slab edges / vertical architectural fins (sleek, never chunky stripes)
             if (h < 28.0f && u01(rng) > 0.30f)
             {
                 const float bandStep = 3.2f;
                 for (float yOff = podH + bandStep; yOff < h - 1.5f; yOff += bandStep)
                 {
-                    pushBox({bx, baseY + yOff, bz}, {w + 0.28f, 0.20f, d + 0.28f},
-                            trimTint * 1.04f, seed + 5.0f, 0.2f);
+                    pushBox({bx, baseY + yOff, bz}, {w + 0.14f, 0.12f, d + 0.14f},
+                            trimTint * 0.96f, seed + 5.0f, 0.2f);
                 }
             }
             else
             {
-                // Protruding vertical architectural pilasters / structural fins on tall towers
+                // Slim anodized vertical architectural pilasters / structural fins on tall towers
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    pushBox({bx + side * w * 0.51f, shaftCenterY, bz},
-                            {0.24f, shaftH, d * 0.18f}, metalTint, seed + 11.0f, 0.3f);
-                    pushBox({bx, shaftCenterY, bz + side * d * 0.51f},
-                            {w * 0.18f, shaftH, 0.24f}, metalTint, seed + 12.0f, 0.3f);
+                    pushBox({bx + side * w * 0.505f, shaftCenterY, bz},
+                            {0.14f, shaftH, d * 0.10f}, metalTint, seed + 11.0f, 0.3f);
+                    pushBox({bx, shaftCenterY, bz + side * d * 0.505f},
+                            {w * 0.10f, shaftH, 0.14f}, metalTint, seed + 12.0f, 0.3f);
                 }
             }
 
             // 5. Roofline parapet lip (4 walls around roof perimeter)
             const float roofY = baseY + h;
-            const float paraH = 0.68f;
-            const float paraT = 0.26f;
-            pushBox({bx, roofY + paraH * 0.5f, bz + d * 0.5f - paraT * 0.5f}, {w + 0.12f, paraH, paraT}, trimTint, seed + 2.0f, 0.2f);
-            pushBox({bx, roofY + paraH * 0.5f, bz - d * 0.5f + paraT * 0.5f}, {w + 0.12f, paraH, paraT}, trimTint, seed + 2.0f, 0.2f);
+            const float paraH = 0.52f;
+            const float paraT = 0.20f;
+            pushBox({bx, roofY + paraH * 0.5f, bz + d * 0.5f - paraT * 0.5f}, {w + 0.08f, paraH, paraT}, trimTint, seed + 2.0f, 0.2f);
+            pushBox({bx, roofY + paraH * 0.5f, bz - d * 0.5f + paraT * 0.5f}, {w + 0.08f, paraH, paraT}, trimTint, seed + 2.0f, 0.2f);
             pushBox({bx + w * 0.5f - paraT * 0.5f, roofY + paraH * 0.5f, bz}, {paraT, paraH, d}, trimTint, seed + 2.0f, 0.2f);
             pushBox({bx - w * 0.5f + paraT * 0.5f, roofY + paraH * 0.5f, bz}, {paraT, paraH, d}, trimTint, seed + 2.0f, 0.2f);
 
-            // 6. Asymmetric rooftop mechanical penthouse, elevator overrun & HVAC units
-            if (h > 13.0f && u01(rng) > 0.22f)
+            // 6. Low, stepped, louvered rooftop mechanical penthouse & HVAC units (realistic proportions)
+            if (h > 13.0f && u01(rng) > 0.25f)
             {
-                const float ph = 2.4f + u01(rng) * 3.8f;
-                const float px = bx + (u01(rng) - 0.5f) * w * 0.26f;
-                const float pz = bz + (u01(rng) - 0.5f) * d * 0.26f;
-                const float pw = w * (0.34f + u01(rng) * 0.20f);
-                const float pd = d * (0.34f + u01(rng) * 0.20f);
-                pushBox({px, roofY + ph * 0.5f, pz}, {pw, ph, pd}, tint * 0.72f, seed + 7.0f, 0.2f);
+                const float ph = 1.05f + u01(rng) * 1.15f;
+                const float px = bx + (u01(rng) - 0.5f) * w * 0.22f;
+                const float pz = bz + (u01(rng) - 0.5f) * d * 0.22f;
+                const float pw = w * (0.42f + u01(rng) * 0.22f);
+                const float pd = d * (0.42f + u01(rng) * 0.22f);
+                // Louvered dark metal mechanical screen enclosure
+                pushBox({px, roofY + ph * 0.5f, pz}, {pw, ph, pd}, metalTint * 1.12f, seed + 7.0f, 0.3f);
+                // Subtle thin concrete roof cap on mechanical room
+                pushBox({px, roofY + ph + 0.09f, pz}, {pw + 0.14f, 0.18f, pd + 0.14f}, trimTint * 0.85f, seed + 8.0f, 0.2f);
 
-                // HVAC chiller box + vent stack next to penthouse
-                const float hx = bx - (px - bx) * 0.85f;
-                const float hz = bz - (pz - bz) * 0.85f;
-                pushBox({hx, roofY + 0.65f, hz}, {1.15f, 1.3f, 0.85f}, metalTint * 1.15f, seed + 17.0f, 0.3f);
-                pushBox({hx + 0.55f, roofY + 1.25f, hz}, {0.36f, 2.5f, 0.36f}, metalTint * 0.90f, seed + 19.0f, 0.3f);
+                // HVAC chiller box + short vent stack next to penthouse
+                const float hx = bx - (px - bx) * 0.78f;
+                const float hz = bz - (pz - bz) * 0.78f;
+                pushBox({hx, roofY + 0.45f, hz}, {1.05f, 0.90f, 0.80f}, metalTint * 1.25f, seed + 17.0f, 0.3f);
+                pushBox({hx + 0.45f, roofY + 0.75f, hz}, {0.28f, 1.50f, 0.28f}, metalTint * 0.95f, seed + 19.0f, 0.3f);
                 // Rooftop connecting duct run
-                pushBox({(px + hx) * 0.5f, roofY + 0.45f, (pz + hz) * 0.5f},
-                        {std::max(0.45f, std::abs(px - hx)), 0.38f, 0.45f}, metalTint * 1.25f, seed + 23.0f, 0.3f);
+                pushBox({(px + hx) * 0.5f, roofY + 0.32f, (pz + hz) * 0.5f},
+                        {std::max(0.40f, std::abs(px - hx)), 0.30f, 0.38f}, metalTint * 1.32f, seed + 23.0f, 0.3f);
             }
 
             if (m_smokeEmitters.size() < 5 && h > 14.0f && h < 32.0f && u01(rng) > 0.40f)
@@ -691,39 +694,130 @@ void WorldShowcase::buildCityMeshes()
         instances.push_back({wm, glm::vec4(wallCol, 420.0f + i + 0.2f)});
     }
 
-    // 8. Weathered geological boulders & coastal rock outcrops anchored slightly into terrain
+    // 8. Multi-faceted weathered geological boulders & coastal rock outcrops anchored deeply into terrain
+    //    (Dedicated displaced sphere/icosahedron mesh + partCode 0.6 => natural rock strata shader, zero floating slabs!)
+    std::vector<VertexPNU> rockVerts;
+    std::vector<unsigned int> rockIndices;
+    {
+        constexpr int latSegs = 6;
+        constexpr int lonSegs = 10;
+        for (int lat = 0; lat <= latSegs; ++lat)
+        {
+            const float v = static_cast<float>(lat) / static_cast<float>(latSegs);
+            const float phi = v * 3.14159265f;
+            for (int lon = 0; lon <= lonSegs; ++lon)
+            {
+                const float u = static_cast<float>(lon) / static_cast<float>(lonSegs);
+                const float theta = u * 6.2831853f;
+                glm::vec3 d(std::sin(phi) * std::cos(theta), std::cos(phi), std::sin(phi) * std::sin(theta));
+                const float n1 = fbm(d.x * 1.9f + 2.3f, d.z * 1.9f - d.y * 1.4f + 4.1f, 3);
+                const float n2 = valueNoise(d.x * 4.5f + d.y * 3.7f, d.z * 4.5f + 1.2f);
+                const float rad = 0.72f + n1 * 0.42f + (n2 - 0.5f) * 0.16f;
+                glm::vec3 p = d * rad;
+                // Slightly flatten underside & upper ridge for grounded geological ledge silhouette
+                if (p.y < -0.2f) p.y *= 0.68f;
+                if (p.y > 0.35f) p.y *= 0.80f;
+                rockVerts.push_back({p, glm::normalize(d), {u, v}});
+            }
+        }
+        const int stride = lonSegs + 1;
+        for (int lat = 0; lat < latSegs; ++lat)
+        {
+            for (int lon = 0; lon < lonSegs; ++lon)
+            {
+                const unsigned int i0 = static_cast<unsigned int>(lat * stride + lon);
+                const unsigned int i1 = i0 + 1;
+                const unsigned int i2 = i0 + stride;
+                const unsigned int i3 = i2 + 1;
+                rockIndices.insert(rockIndices.end(), {i0, i2, i1, i1, i2, i3});
+            }
+        }
+        // Recompute crisp faceted/weathered vertex normals
+        std::vector<glm::vec3> nAccum(rockVerts.size(), glm::vec3(0.0f));
+        for (std::size_t t = 0; t + 2 < rockIndices.size(); t += 3)
+        {
+            const unsigned int ia = rockIndices[t], ib = rockIndices[t + 1], ic = rockIndices[t + 2];
+            const glm::vec3 fn = glm::cross(rockVerts[ib].pos - rockVerts[ia].pos, rockVerts[ic].pos - rockVerts[ia].pos);
+            nAccum[ia] += fn; nAccum[ib] += fn; nAccum[ic] += fn;
+        }
+        for (std::size_t i = 0; i < rockVerts.size(); ++i)
+        {
+            const float len = glm::length(nAccum[i]);
+            if (len > 1e-5f) rockVerts[i].normal = nAccum[i] / len;
+        }
+    }
+
+    std::vector<InstanceMatColor> rockInstances;
     std::mt19937 rockRng(5512u);
-    std::uniform_real_distribution<float> rCoord(-kTerrainWorldSize * 0.44f, kTerrainWorldSize * 0.44f);
+    std::uniform_real_distribution<float> rCoord(-kTerrainWorldSize * 0.42f, kTerrainWorldSize * 0.42f);
     std::uniform_real_distribution<float> r01(0.0f, 1.0f);
-    int placedRocks = 0;
-    for (int attempt = 0; attempt < 900 && placedRocks < 72; ++attempt)
+    for (int attempt = 0; attempt < 1100 && rockInstances.size() < 78; ++attempt)
     {
         const float rx = rCoord(rockRng);
         const float rz = rCoord(rockRng);
-        if (glm::length(glm::vec2(rx, rz) - m_cityCenter) < m_cityRadius * 1.06f) continue;
+        if (glm::length(glm::vec2(rx, rz) - m_cityCenter) < m_cityRadius * 1.10f) continue;
 
         const float rh = sampleTerrainHeight(rx, rz);
         const float hx = sampleTerrainHeight(rx + 1.0f, rz) - sampleTerrainHeight(rx - 1.0f, rz);
         const float hz = sampleTerrainHeight(rx, rz + 1.0f) - sampleTerrainHeight(rx, rz - 1.0f);
         const float slope = std::sqrt(hx * hx + hz * hz) * 0.5f;
-        const bool isCoast = (rh > m_waterLevel - 0.6f && rh < m_waterLevel + 2.4f);
-        const bool isCliff = (slope > 0.38f && rh > m_waterLevel + 1.5f);
+        const bool isCoast = (rh > m_waterLevel - 0.5f && rh < m_waterLevel + 2.2f);
+        // Cap cliff boulders below razor-sharp mountain peaks so coarse clipmap rings never leave them floating
+        const bool isCliff = (slope > 0.34f && slope < 0.72f && rh > m_waterLevel + 1.5f && rh < m_waterLevel + 19.0f);
         if (!isCoast && !isCliff) continue;
 
-        const float sx = 1.4f + r01(rockRng) * 2.6f;
-        const float sy = 0.45f + r01(rockRng) * 0.85f;
-        const float sz = 1.3f + r01(rockRng) * 2.4f;
+        // Require all 4 neighbor heights to be near rh (reject sharp knife ridges / pinches)
+        const float hMin = std::min({
+            sampleTerrainHeight(rx + 1.5f, rz), sampleTerrainHeight(rx - 1.5f, rz),
+            sampleTerrainHeight(rx, rz + 1.5f), sampleTerrainHeight(rx, rz - 1.5f)
+        });
+        if (rh - hMin > 1.6f) continue;
+
+        const float sx = 1.2f + r01(rockRng) * 2.2f;
+        const float sy = 0.65f + r01(rockRng) * 1.15f;
+        const float sz = 1.1f + r01(rockRng) * 2.1f;
         glm::mat4 rm(1.0f);
-        // Anchor ~50% into terrain so weathered rock ledges sit naturally without floating
-        rm = glm::translate(rm, glm::vec3(rx, rh - sy * 0.05f, rz));
+        // Anchor deeply into terrain so boulders always seat firmly in soil/sand/cliff
+        rm = glm::translate(rm, glm::vec3(rx, rh - sy * 0.42f, rz));
         rm = glm::rotate(rm, r01(rockRng) * 6.2831853f, glm::vec3(0.0f, 1.0f, 0.0f));
-        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.40f, glm::vec3(1.0f, 0.0f, 0.0f));
-        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.40f, glm::vec3(0.0f, 0.0f, 1.0f));
+        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.28f, glm::vec3(1.0f, 0.0f, 0.0f));
+        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.28f, glm::vec3(0.0f, 0.0f, 1.0f));
         rm = glm::scale(rm, glm::vec3(sx, sy, sz));
-        const glm::vec3 rockTint = glm::mix(glm::vec3(0.14f, 0.135f, 0.13f), glm::vec3(0.24f, 0.22f, 0.195f), r01(rockRng));
-        instances.push_back({rm, glm::vec4(rockTint, 500.0f + placedRocks + 0.2f)});
-        ++placedRocks;
+        const glm::vec3 rockTint = glm::mix(glm::vec3(0.16f, 0.155f, 0.15f), glm::vec3(0.27f, 0.245f, 0.215f), r01(rockRng));
+        rockInstances.push_back({rm, glm::vec4(rockTint, 500.0f + static_cast<float>(rockInstances.size()) + 0.6f)});
     }
+
+    glGenVertexArrays(1, &m_rockVao);
+    glGenBuffers(1, &m_rockVbo);
+    glGenBuffers(1, &m_rockEbo);
+    glGenBuffers(1, &m_rockInstVbo);
+    glBindVertexArray(m_rockVao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_rockVbo);
+    glBufferData(GL_ARRAY_BUFFER, rockVerts.size() * sizeof(VertexPNU), rockVerts.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_rockEbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, rockIndices.size() * sizeof(unsigned int), rockIndices.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(offsetof(VertexPNU, normal)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(offsetof(VertexPNU, uv)));
+    glBindBuffer(GL_ARRAY_BUFFER, m_rockInstVbo);
+    glBufferData(GL_ARRAY_BUFFER, rockInstances.size() * sizeof(InstanceMatColor), rockInstances.data(), GL_STATIC_DRAW);
+    for (int i = 0; i < 4; ++i)
+    {
+        glEnableVertexAttribArray(5 + i);
+        glVertexAttribPointer(5 + i, 4, GL_FLOAT, GL_FALSE, sizeof(InstanceMatColor),
+                              reinterpret_cast<void*>(sizeof(glm::vec4) * i));
+        glVertexAttribDivisor(5 + i, 1);
+    }
+    glEnableVertexAttribArray(9);
+    glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, sizeof(InstanceMatColor),
+                          reinterpret_cast<void*>(offsetof(InstanceMatColor, colorMeta)));
+    glVertexAttribDivisor(9, 1);
+    glBindVertexArray(0);
+    m_rockIndices = static_cast<GLsizei>(rockIndices.size());
+    m_rockCount = static_cast<GLsizei>(rockInstances.size());
 
     glGenVertexArrays(1, &m_cityVao);
     glGenBuffers(1, &m_cityVbo);
@@ -914,16 +1008,16 @@ void WorldShowcase::buildFoliageMeshes()
         m = glm::rotate(m, (u01(rng) - 0.5f) * 0.08f, glm::vec3(1, 0, 0)); // subtle natural lean
         m = glm::scale(m, glm::vec3(s * aspectVar, s, s * aspectVar));
 
-        // Darker, muted spruce/olive needle palette (never bright cartoon green, never pure black)
-        const glm::vec3 spruceDark(0.075f, 0.135f, 0.078f);
-        const glm::vec3 spruceOlive(0.145f, 0.205f, 0.105f);
-        const glm::vec3 dryNeedle(0.180f, 0.172f, 0.095f);
+        // Natural muted spruce/olive needle palette (readable green-olive detail in sunlit & shadowed crowns)
+        const glm::vec3 spruceDark(0.105f, 0.185f, 0.102f);
+        const glm::vec3 spruceOlive(0.185f, 0.255f, 0.125f);
+        const glm::vec3 dryNeedle(0.215f, 0.195f, 0.105f);
         glm::vec3 col = glm::mix(spruceDark, spruceOlive, u01(rng));
-        if (u01(rng) > 0.80f) col = glm::mix(col, dryNeedle, 0.45f);
+        if (u01(rng) > 0.80f) col = glm::mix(col, dryNeedle, 0.42f);
         trees.push_back({m, glm::vec4(col, u01(rng))});
     }
 
-    // Patchy dry meadow grass, scrub & fallen-needle ground cover
+    // Patchy dry meadow grass, scrub & fallen-needle ground cover (low & muted so they never read as yellow cones)
     for (int i = 0; i < 12000 && grasses.size() < 2800; ++i)
     {
         const float wx = uRange(rng);
@@ -936,13 +1030,13 @@ void WorldShowcase::buildFoliageMeshes()
         const float patch = fbm(wx * 0.065f - 4.2f, wz * 0.065f + 9.3f, 3);
         if (patch < 0.36f) continue;
 
-        const float s = 0.55f + u01(rng) * 0.95f;
+        const float s = 0.42f + u01(rng) * 0.58f;
         glm::mat4 m(1.0f);
-        m = glm::translate(m, glm::vec3(wx, h - 0.05f, wz));
+        m = glm::translate(m, glm::vec3(wx, h - 0.06f, wz));
         m = glm::rotate(m, u01(rng) * 6.283185f, glm::vec3(0, 1, 0));
-        m = glm::scale(m, glm::vec3(s * 1.25f, s * 0.85f, s * 1.25f));
-        // Muted olive-green to dry golden-straw grass tones
-        const glm::vec3 col = glm::mix(glm::vec3(0.12f, 0.18f, 0.07f), glm::vec3(0.28f, 0.25f, 0.12f), u01(rng));
+        m = glm::scale(m, glm::vec3(s * 1.65f, s * 0.42f, s * 1.65f));
+        // Muted olive-green to earthy dry straw tones blending naturally into terrain_clipmap
+        const glm::vec3 col = glm::mix(glm::vec3(0.08f, 0.125f, 0.048f), glm::vec3(0.18f, 0.165f, 0.078f), u01(rng));
         grasses.push_back({m, glm::vec4(col, u01(rng))});
     }
 
@@ -1003,20 +1097,20 @@ void WorldShowcase::resetParticle(Particle& p, bool randomAge)
         p.life = randomAge ? u01(rng) * p.maxLife : 0.0f;
         p.pos = base + glm::vec3((u01(rng) - 0.5f) * 1.2f, p.life * 2.2f, (u01(rng) - 0.5f) * 1.2f);
         p.vel = glm::vec3(1.1f + (u01(rng) - 0.5f) * 0.7f, 2.0f + u01(rng) * 1.2f, 0.6f + (u01(rng) - 0.5f) * 0.6f);
-        p.size = 2.6f + p.life * 0.85f;
-        const float tone = 0.68f + u01(rng) * 0.18f;
+        p.size = 1.15f + p.life * 0.40f;
+        const float tone = 0.72f + u01(rng) * 0.16f;
         p.color = glm::vec3(tone, tone * 0.99f, tone * 1.03f);
         p.seed = u01(rng) * 50.0f;
     }
     else
     {
-        // Glowing ambient sunlit dust motes / sparks / sea spray.
+        // Subtle sunlit atmospheric dust motes / sea spray (tiny, non-distracting)
         p.maxLife = 5.0f + u01(rng) * 5.0f;
         p.life = randomAge ? u01(rng) * p.maxLife : 0.0f;
         p.pos = glm::vec3((u01(rng) - 0.5f) * 120.0f, m_waterLevel + 1.5f + u01(rng) * 28.0f, (u01(rng) - 0.5f) * 120.0f);
         p.vel = glm::vec3((u01(rng) - 0.5f) * 1.6f, 0.35f + u01(rng) * 0.55f, (u01(rng) - 0.5f) * 1.6f);
-        p.size = 0.35f + u01(rng) * 0.45f;
-        p.color = (u01(rng) > 0.35f) ? glm::vec3(1.0f, 0.86f, 0.55f) : glm::vec3(0.65f, 0.88f, 1.0f);
+        p.size = 0.10f + u01(rng) * 0.14f;
+        p.color = glm::vec3(0.95f, 0.93f, 0.88f);
         p.seed = u01(rng) * 50.0f;
     }
 }
@@ -1089,8 +1183,8 @@ void WorldShowcase::update(float dt)
         p.pos += p.vel * dt;
         if (p.kind < 0.5f)
         {
-            p.size += dt * 0.95f;
-            p.pos.x += std::sin(m_time * 0.8f + p.seed) * dt * 0.65f;
+            p.size += dt * 0.28f;
+            p.pos.x += std::sin(m_time * 0.8f + p.seed) * dt * 0.45f;
         }
         else
         {
@@ -1204,6 +1298,11 @@ void WorldShowcase::render(
 
         glBindVertexArray(m_cityVao);
         glDrawElementsInstanced(GL_TRIANGLES, m_cityIndices, GL_UNSIGNED_INT, nullptr, m_cityCount);
+        if (m_rockCount > 0)
+        {
+            glBindVertexArray(m_rockVao);
+            glDrawElementsInstanced(GL_TRIANGLES, m_rockIndices, GL_UNSIGNED_INT, nullptr, m_rockCount);
+        }
         glBindVertexArray(0);
     }
 

@@ -124,6 +124,11 @@ private:
     GLsizei m_cityIndices = 0;
     GLsizei m_cityCount = 0;
 
+    // Multi-faceted weathered coastal/cliff boulders (instanced)
+    GLuint m_rockVao = 0, m_rockVbo = 0, m_rockEbo = 0, m_rockInstVbo = 0;
+    GLsizei m_rockIndices = 0;
+    GLsizei m_rockCount = 0;
+
     // Foliage: trees + grass
     GLuint m_treeVao = 0, m_treeVbo = 0, m_treeEbo = 0, m_treeInstVbo = 0;
     GLsizei m_treeIndices = 0;

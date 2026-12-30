@@ -41,9 +41,12 @@ float evalCaustic(vec2 p, float t)
 void main()
 {
     vec2 uv = vWorldPos.xz / uTerrainWorldSize + 0.5;
-    float bedHeight = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0)
-        ? texture(uHeightMap, uv).r * uHeightScale
+    float edgeDist = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    float borderFade = smoothstep(0.0, 0.08, edgeDist);
+    float rawBed = (edgeDist > 0.0)
+        ? texture(uHeightMap, clamp(uv, 0.001, 0.999)).r * uHeightScale
         : -15.0;
+    float bedHeight = mix(-15.0, rawBed, borderFade);
     float waterDepth = max(uWaterLevel - bedHeight, 0.0);
 
     // Multi-octave capillary & wind-driven ripple normal perturbation.

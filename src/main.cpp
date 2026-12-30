@@ -807,7 +807,7 @@ int main(int argc, char* argv[])
             // Physical afternoon daylight (~5700K) at ~34 deg elevation for strong architectural shadows.
             sun.direction = options.sunDir.value_or(glm::normalize(glm::vec3(-0.56f, -0.56f, -0.61f)));
             sun.color = glm::vec3(1.0f, 0.94f, 0.86f);
-            sun.intensity = 2.65f;
+            sun.intensity = 3.05f;
             sun.cascadeMaxDistance = 120.0f;
             scene.setDirectionalLight(sun);
             scene.setSuggestedCamera(glm::vec3(-96.0f, 36.0f, 114.0f), glm::vec3(-2.0f, 13.0f, 8.0f));
@@ -818,7 +818,7 @@ int main(int argc, char* argv[])
             renderConfig.ssaoStrength = 1.45f;
             renderConfig.shadowLightAngle = 0.55f;
             renderConfig.iblIntensity = 0.55f;
-            renderConfig.exposure = 0.82f;
+            renderConfig.exposure = 0.96f;
             renderConfig.enableBloom = true;
             renderConfig.bloomPyramid = true;
             renderConfig.bloomThreshold = 1.35f;
