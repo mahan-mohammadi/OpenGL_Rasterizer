@@ -21,6 +21,7 @@ out vec3 vLocalNormal;
 out vec3 vScale;
 out vec3 vFacadeTint;
 out float vSeed;
+out float vBaseY;
 
 void main()
 {
@@ -41,6 +42,7 @@ void main()
     vScale = scale;
     vFacadeTint = aInstColorSeed.rgb;
     vSeed = aInstColorSeed.a;
+    vBaseY = aInstCol3.y - scale.y * 0.5;
 
     gl_Position = uProjection * uView * wp;
 }

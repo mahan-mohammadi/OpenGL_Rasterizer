@@ -468,18 +468,31 @@ void WorldShowcase::buildCityMeshes()
         indices.insert(indices.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
     }
 
-    // Procedural city layout on coastal harbor plateau.
+    // Procedural city layout on coastal harbor plateau with rich multi-part architectural massing.
+    // Encode material/part kind in fractional part of colorMeta.a (seed):
+    //   .0 = curtain-wall tower shaft   .1 = ground-floor retail podium
+    //   .2 = concrete trim/parapet/core .3 = anodized metal/HVAC/mullions
     std::mt19937 rng(2026u);
     std::uniform_real_distribution<float> u01(0.0f, 1.0f);
     std::vector<InstanceMatColor> instances;
     m_smokeEmitters.clear();
 
-    const std::array<glm::vec3, 5> palettes = {
-        glm::vec3(0.46f, 0.49f, 0.54f),
-        glm::vec3(0.58f, 0.54f, 0.49f),
-        glm::vec3(0.32f, 0.36f, 0.42f),
-        glm::vec3(0.64f, 0.58f, 0.50f),
-        glm::vec3(0.40f, 0.42f, 0.46f)
+    const std::array<glm::vec3, 6> palettes = {
+        glm::vec3(0.50f, 0.51f, 0.53f), // cool precast concrete
+        glm::vec3(0.57f, 0.53f, 0.48f), // warm travertine / limestone
+        glm::vec3(0.30f, 0.34f, 0.39f), // dark anodized slate
+        glm::vec3(0.62f, 0.59f, 0.54f), // architectural light concrete
+        glm::vec3(0.38f, 0.41f, 0.45f), // brushed grey steel
+        glm::vec3(0.45f, 0.41f, 0.37f)  // muted terracotta/granite
+    };
+
+    auto pushBox = [&](const glm::vec3& center, const glm::vec3& size,
+                       const glm::vec3& tint, float intSeed, float partCode)
+    {
+        glm::mat4 m(1.0f);
+        m = glm::translate(m, center);
+        m = glm::scale(m, size);
+        instances.push_back({m, glm::vec4(tint, std::floor(intSeed) + partCode)});
     };
 
     for (int gz = -3; gz <= 3; ++gz)
@@ -498,28 +511,90 @@ void WorldShowcase::buildCityMeshes()
             const float w = 4.6f + u01(rng) * 3.0f;
             const float d = 4.6f + u01(rng) * 3.0f;
             const float coreBoost = 1.0f - std::clamp(dist / (m_cityRadius * 0.9f), 0.0f, 1.0f);
-            const float h = 8.0f + u01(rng) * 16.0f + coreBoost * 24.0f;
+            const float h = 9.0f + u01(rng) * 16.0f + coreBoost * 24.0f;
 
             const glm::vec3 tint = palettes[static_cast<std::size_t>(rng() % palettes.size())];
-            const float seed = u01(rng) * 100.0f;
+            const glm::vec3 trimTint = tint * 0.82f;
+            const glm::vec3 metalTint(0.24f, 0.26f, 0.29f);
+            const float seed = std::floor(u01(rng) * 200.0f);
+            const float baseY = groundY - 0.5f;
 
-            glm::mat4 m(1.0f);
-            m = glm::translate(m, glm::vec3(bx, groundY + h * 0.5f - 0.5f, bz));
-            m = glm::scale(m, glm::vec3(w, h, d));
-            instances.push_back({m, glm::vec4(tint, seed)});
+            // 1. Podium base / ground-floor retail storefront
+            const float podH = 2.6f + u01(rng) * 1.2f;
+            const float podW = w * 1.08f;
+            const float podD = d * 1.08f;
+            pushBox({bx, baseY + podH * 0.5f, bz}, {podW, podH, podD}, tint * 0.78f, seed, 0.1f);
+            // Podium cornice / overhang canopy ledge
+            pushBox({bx, baseY + podH + 0.16f, bz}, {podW + 0.35f, 0.32f, podD + 0.35f}, trimTint, seed + 1.0f, 0.2f);
 
-            // Stepped rooftop penthouse on taller buildings.
-            if (h > 18.0f && u01(rng) > 0.35f)
+            // 2. Main tower shaft rising from podium
+            const float shaftH = std::max(5.0f, h - podH);
+            const float shaftCenterY = baseY + podH + shaftH * 0.5f;
+            pushBox({bx, shaftCenterY, bz}, {w, shaftH, d}, tint, seed, 0.0f);
+
+            // 3. Occasional offset stepped wing for varied architectural silhouettes
+            if (u01(rng) > 0.38f)
             {
-                const float ph = 3.0f + u01(rng) * 6.0f;
-                glm::mat4 pm(1.0f);
-                pm = glm::translate(pm, glm::vec3(bx, groundY + h + ph * 0.5f - 0.5f, bz));
-                pm = glm::scale(pm, glm::vec3(w * 0.58f, ph, d * 0.58f));
-                instances.push_back({pm, glm::vec4(tint * 0.88f, seed + 7.1f)});
+                const float ox = (u01(rng) > 0.5f ? 1.0f : -1.0f) * w * 0.24f;
+                const float oz = (u01(rng) > 0.5f ? 1.0f : -1.0f) * d * 0.18f;
+                const float wh = shaftH * (0.45f + u01(rng) * 0.38f);
+                pushBox({bx + ox, baseY + podH + wh * 0.5f, bz + oz},
+                        {w * 0.62f, wh, d * 0.66f}, tint * 0.94f, seed + 3.0f, 0.0f);
+            }
+
+            // 4. Protruding floor-slab edges / balcony bands on residential/mid-rise towers
+            if (h < 28.0f && u01(rng) > 0.30f)
+            {
+                const float bandStep = 3.2f;
+                for (float yOff = podH + bandStep; yOff < h - 1.5f; yOff += bandStep)
+                {
+                    pushBox({bx, baseY + yOff, bz}, {w + 0.28f, 0.20f, d + 0.28f},
+                            trimTint * 1.04f, seed + 5.0f, 0.2f);
+                }
+            }
+            else
+            {
+                // Protruding vertical architectural pilasters / structural fins on tall towers
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    pushBox({bx + side * w * 0.51f, shaftCenterY, bz},
+                            {0.24f, shaftH, d * 0.18f}, metalTint, seed + 11.0f, 0.3f);
+                    pushBox({bx, shaftCenterY, bz + side * d * 0.51f},
+                            {w * 0.18f, shaftH, 0.24f}, metalTint, seed + 12.0f, 0.3f);
+                }
+            }
+
+            // 5. Roofline parapet lip (4 walls around roof perimeter)
+            const float roofY = baseY + h;
+            const float paraH = 0.68f;
+            const float paraT = 0.26f;
+            pushBox({bx, roofY + paraH * 0.5f, bz + d * 0.5f - paraT * 0.5f}, {w + 0.12f, paraH, paraT}, trimTint, seed + 2.0f, 0.2f);
+            pushBox({bx, roofY + paraH * 0.5f, bz - d * 0.5f + paraT * 0.5f}, {w + 0.12f, paraH, paraT}, trimTint, seed + 2.0f, 0.2f);
+            pushBox({bx + w * 0.5f - paraT * 0.5f, roofY + paraH * 0.5f, bz}, {paraT, paraH, d}, trimTint, seed + 2.0f, 0.2f);
+            pushBox({bx - w * 0.5f + paraT * 0.5f, roofY + paraH * 0.5f, bz}, {paraT, paraH, d}, trimTint, seed + 2.0f, 0.2f);
+
+            // 6. Asymmetric rooftop mechanical penthouse, elevator overrun & HVAC units
+            if (h > 13.0f && u01(rng) > 0.22f)
+            {
+                const float ph = 2.4f + u01(rng) * 3.8f;
+                const float px = bx + (u01(rng) - 0.5f) * w * 0.26f;
+                const float pz = bz + (u01(rng) - 0.5f) * d * 0.26f;
+                const float pw = w * (0.34f + u01(rng) * 0.20f);
+                const float pd = d * (0.34f + u01(rng) * 0.20f);
+                pushBox({px, roofY + ph * 0.5f, pz}, {pw, ph, pd}, tint * 0.72f, seed + 7.0f, 0.2f);
+
+                // HVAC chiller box + vent stack next to penthouse
+                const float hx = bx - (px - bx) * 0.85f;
+                const float hz = bz - (pz - bz) * 0.85f;
+                pushBox({hx, roofY + 0.65f, hz}, {1.15f, 1.3f, 0.85f}, metalTint * 1.15f, seed + 17.0f, 0.3f);
+                pushBox({hx + 0.55f, roofY + 1.25f, hz}, {0.36f, 2.5f, 0.36f}, metalTint * 0.90f, seed + 19.0f, 0.3f);
+                // Rooftop connecting duct run
+                pushBox({(px + hx) * 0.5f, roofY + 0.45f, (pz + hz) * 0.5f},
+                        {std::max(0.45f, std::abs(px - hx)), 0.38f, 0.45f}, metalTint * 1.25f, seed + 23.0f, 0.3f);
             }
 
             if (m_smokeEmitters.size() < 5 && h > 14.0f && h < 32.0f && u01(rng) > 0.40f)
-                m_smokeEmitters.emplace_back(bx, groundY + h + 0.5f, bz);
+                m_smokeEmitters.emplace_back(bx, roofY + 2.6f, bz);
         }
     }
 
@@ -887,7 +962,7 @@ void WorldShowcase::render(
         glBindVertexArray(0);
     }
 
-    // 2. Procedural City with Interior Mapping
+    // 2. Procedural City with Interior Mapping, Architectural Glazing & Shadow Reception
     if (m_buildingShader.isValid() && m_cityCount > 0)
     {
         m_buildingShader.use();
@@ -902,6 +977,15 @@ void WorldShowcase::render(
         m_buildingShader.setFloat("uMieScale", config.mieScale);
         m_buildingShader.setFloat("uAerialPerspective", config.aerialPerspective);
         m_buildingShader.setInt("uEnableAtmosphere", config.enableAtmosphere ? 1 : 0);
+        m_buildingShader.setFloat("uWaterLevel", m_waterLevel);
+        for (int i = 0; i < 3; ++i)
+        {
+            m_buildingShader.setMat4("uCascadeLightSpaces[" + std::to_string(i) + "]", cascadeMatrices[i]);
+            m_buildingShader.setFloat("uCascadeSplits[" + std::to_string(i) + "]", cascadeSplits[i]);
+        }
+        m_buildingShader.setInt("uShadowMap", 2);
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, shadowMapTex);
 
         glBindVertexArray(m_cityVao);
         glDrawElementsInstanced(GL_TRIANGLES, m_cityIndices, GL_UNSIGNED_INT, nullptr, m_cityCount);

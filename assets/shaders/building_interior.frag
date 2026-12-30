@@ -10,6 +10,12 @@ in vec3 vLocalNormal;
 in vec3 vScale;
 in vec3 vFacadeTint;
 in float vSeed;
+in float vBaseY;
+
+uniform sampler2DArray uShadowMap;
+uniform mat4 uCascadeLightSpaces[3];
+uniform float uCascadeSplits[3];
+uniform mat4 uView;
 
 uniform vec3 uCameraPos;
 uniform vec3 uSunDirection;
@@ -20,18 +26,63 @@ uniform float uRayleighScale;
 uniform float uMieScale;
 uniform float uAerialPerspective;
 uniform int uEnableAtmosphere;
+uniform float uWaterLevel;
 
 #include "include/noise.glsl"
 #include "include/atmosphere.glsl"
 
+float computeBuildingShadow(vec3 worldPos, vec3 N, vec3 L)
+{
+    float viewZ = abs((uView * vec4(worldPos, 1.0)).z);
+    int layer = 2;
+    if (viewZ < uCascadeSplits[0]) layer = 0;
+    else if (viewZ < uCascadeSplits[1]) layer = 1;
+
+    vec4 ls = uCascadeLightSpaces[layer] * vec4(worldPos, 1.0);
+    vec3 proj = ls.xyz / max(ls.w, 1e-5);
+    proj = proj * 0.5 + 0.5;
+    if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0)
+        return 1.0;
+
+    float bias = max(0.0022 * (1.0 - dot(N, L)), 0.0006);
+    vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0).xy);
+    float vis = 0.0;
+    for (int x = -1; x <= 1; ++x)
+    {
+        for (int y = -1; y <= 1; ++y)
+        {
+            float d = texture(uShadowMap, vec3(proj.xy + vec2(x, y) * texel, float(layer))).r;
+            vis += (proj.z - bias <= d) ? 1.0 : 0.0;
+        }
+    }
+    return vis / 9.0;
+}
+
+vec3 evalGGX(vec3 N, vec3 V, vec3 L, float roughness, vec3 F0, float NdotL, float shadow)
+{
+    vec3 H = normalize(L + V);
+    float a = max(roughness * roughness, 0.002);
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotV = max(dot(N, V), 1e-4);
+    float VdotH = max(dot(V, H), 0.0);
+
+    float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    float D = a2 / max(ATMO_PI * denom * denom, 1e-5);
+    float k = ((roughness + 1.0) * (roughness + 1.0)) * 0.125;
+    float G = (NdotV / (NdotV * (1.0 - k) + k)) * (NdotL / (NdotL * (1.0 - k) + k));
+    vec3 F = F0 + (1.0 - F0) * pow(1.0 - VdotH, 5.0);
+
+    return (D * G * F) / max(4.0 * NdotV * NdotL, 1e-4) * NdotL * shadow * uSunColor * uSunIntensity;
+}
+
 // Ray-box Interior Mapping inside a normalized unit room [0,1]^3.
-vec3 traceInteriorRoom(vec2 cellUV, vec3 viewTangent, float roomSeed)
+vec3 traceInteriorRoom(vec2 cellUV, vec3 viewTangent, float roomSeed, bool isRetail)
 {
     vec2 uv = fract(cellUV) * 2.0 - 1.0; // [-1, 1] window plane
     vec3 rd = normalize(vec3(viewTangent.x, viewTangent.y, -max(abs(viewTangent.z), 0.15)));
 
-    // Room depth relative to window size.
-    float depth = 1.65;
+    float depth = isRetail ? 2.15 : 1.75;
     vec3 ro = vec3(uv, 0.0);
 
     vec3 invRd = 1.0 / (rd + sign(rd + vec3(1e-6)) * 1e-5);
@@ -39,44 +90,45 @@ vec3 traceInteriorRoom(vec2 cellUV, vec3 viewTangent, float roomSeed)
     float tHit = min(min(tMax.x, tMax.y), tMax.z);
     vec3 hit = ro + rd * tHit;
 
-    // Determine room surface color.
+    // Realistic daytime occupancy: ~55% dark unlit office rooms, ~45% subtly lit.
     float litHash = hash12(vec2(roomSeed * 7.31, floor(cellUV.x * 1.7 + cellUV.y * 3.1)));
-    float isLit = step(0.32, litHash);
-    vec3 warmLight = vec3(1.0, 0.78, 0.46) * (0.9 + 1.1 * fract(litHash * 13.7));
-    vec3 coolLight = vec3(0.55, 0.80, 1.0) * (0.7 + 0.9 * fract(litHash * 9.3));
-    vec3 lightCol = mix(coolLight, warmLight, step(0.42, fract(litHash * 5.7)));
+    float isLit = isRetail ? step(0.28, litHash) : step(0.56, litHash);
+    vec3 warmLight = vec3(1.0, 0.80, 0.54) * (0.55 + 0.55 * fract(litHash * 13.7));
+    vec3 coolLight = vec3(0.72, 0.84, 1.0) * (0.45 + 0.45 * fract(litHash * 9.3));
+    vec3 lightCol = mix(coolLight, warmLight, step(0.45, fract(litHash * 5.7)));
 
-    vec3 wallCol = mix(vec3(0.14, 0.15, 0.17), vec3(0.34, 0.31, 0.28), fract(litHash * 3.1));
-    vec3 floorCol = vec3(0.09, 0.08, 0.075);
-    vec3 ceilCol = vec3(0.32, 0.33, 0.35);
+    vec3 wallCol = mix(vec3(0.08, 0.09, 0.10), vec3(0.22, 0.21, 0.19), fract(litHash * 3.1));
+    vec3 floorCol = vec3(0.055, 0.052, 0.050);
+    vec3 ceilCol = vec3(0.24, 0.25, 0.26);
 
     vec3 roomCol = wallCol;
     if (abs(tHit - tMax.y) < 1e-3)
     {
         roomCol = (rd.y < 0.0) ? floorCol : ceilCol;
-        // Ceiling light panel strip!
-        if (rd.y > 0.0 && abs(hit.x) < 0.45 && hit.z < -0.35 && hit.z > -1.15)
-            roomCol += lightCol * 2.2 * isLit;
+        if (rd.y > 0.0 && abs(hit.x) < 0.42 && hit.z < -0.35 && hit.z > -1.25)
+            roomCol += lightCol * 1.45 * isLit;
     }
     else if (abs(tHit - tMax.z) < 1e-3)
     {
-        // Back wall silhouette artwork / monitor glow.
-        float deskBand = smoothstep(-0.25, -0.35, hit.y);
-        roomCol = mix(wallCol * 0.85, vec3(0.06, 0.06, 0.07), deskBand);
-        if (hit.y > -0.15 && hit.y < 0.25 && abs(hit.x) < 0.35 && isLit > 0.5)
-            roomCol += lightCol * 0.55;
+        float deskBand = smoothstep(-0.22, -0.34, hit.y);
+        roomCol = mix(wallCol * 0.78, vec3(0.04, 0.04, 0.045), deskBand);
+        if (hit.y > -0.15 && hit.y < 0.28 && abs(hit.x) < 0.38 && isLit > 0.5)
+            roomCol += lightCol * 0.32;
     }
 
-    // Distance darkening inside room for grounded contact depth.
-    float depthFade = exp(-tHit * 0.52);
-    vec3 ambient = roomCol * (0.14 + 0.65 * isLit * lightCol * 0.55) * depthFade;
+    float depthFade = exp(-tHit * 0.68);
+    vec3 interior = roomCol * (0.08 + 0.48 * isLit * lightCol * 0.65) * depthFade;
 
-    // Subtle horizontal Venetian blinds at the top of random windows (distance-faded to avoid moire).
-    float blindMask = step(0.62, fract(roomSeed * 19.3)) * step(0.35, uv.y);
-    float blindStripes = smoothstep(0.25, 0.75, sin(uv.y * 28.0) * 0.5 + 0.5);
-    ambient = mix(ambient, ambient * 0.42 + vec3(0.06), blindMask * blindStripes * 0.55);
+    // Varied-height Venetian blinds (only on office floors, distance-safe to avoid moire).
+    if (!isRetail)
+    {
+        float blindDrop = mix(0.95, -0.10, step(0.48, fract(roomSeed * 19.3)) * fract(roomSeed * 43.1));
+        float blindMask = step(blindDrop, uv.y);
+        float blindStripes = smoothstep(0.22, 0.78, sin(uv.y * 26.0) * 0.5 + 0.5);
+        interior = mix(interior, interior * 0.36 + vec3(0.045, 0.047, 0.050), blindMask * blindStripes * 0.62);
+    }
 
-    return ambient;
+    return interior;
 }
 
 void main()
@@ -84,26 +136,62 @@ void main()
     vec3 N = normalize(vWorldNormal);
     vec3 V = normalize(uCameraPos - vWorldPos);
     vec3 L = normalize(-uSunDirection);
-    vec3 H = normalize(L + V);
-
-    bool isRoof = abs(vLocalNormal.y) > 0.6;
     float NdotL = max(dot(N, L), 0.0);
+    float shadow = computeBuildingShadow(vWorldPos, N, L);
+
+    float bldgSeed = floor(vSeed);
+    float partKind = floor(fract(vSeed) * 10.0 + 0.5); // 0=tower, 1=podium, 2=concrete trim, 3=metal/HVAC
+    bool isRoof = abs(vLocalNormal.y) > 0.6;
+
+    // Physical daylight sky hemisphere vs. warm bounce ground fill (cool shadow contrast).
+    vec3 skyAmb = vec3(0.11, 0.17, 0.29) * (0.45 + 0.55 * N.y);
+    vec3 groundAmb = vec3(0.06, 0.055, 0.05) * (0.5 - 0.5 * N.y);
+    vec3 hemiAmb = skyAmb + groundAmb;
 
     vec3 color = vec3(0.0);
-    vec3 bright = vec3(0.0);
 
-    if (isRoof)
+    // Height above building/podium base & world ground for dampness/contact AO.
+    float heightAboveWater = max(vWorldPos.y - uWaterLevel, 0.0);
+    float contactAO = mix(0.62, 1.0, smoothstep(0.0, 2.2, vLocalPos.y + vScale.y * 0.5));
+    float dampZone = 1.0 - smoothstep(1.2, 3.6, heightAboveWater);
+
+    if (partKind >= 2.5)
     {
-        float n = fbm2D(vWorldPos.xz * 0.25, 3);
-        vec3 roofAlb = mix(vFacadeTint * 0.38, vec3(0.16, 0.17, 0.19), 0.55) * (0.85 + 0.3 * n);
-        float parapet = max(step(vScale.x * 0.44, abs(vLocalPos.x)), step(vScale.z * 0.44, abs(vLocalPos.z)));
-        roofAlb = mix(roofAlb, roofAlb * 1.25, parapet);
-        vec3 amb = vec3(0.16, 0.22, 0.32) * roofAlb;
-        color = amb + roofAlb * NdotL * uSunColor * uSunIntensity * 0.85;
+        // Anodized metal / HVAC chillers / ducts / pilasters (roughness ~0.26-0.40)
+        float n = fbm2D(vWorldPos.xz * 1.4 + vWorldPos.y * 0.8 + bldgSeed, 3);
+        vec3 metalAlb = vFacadeTint * (0.86 + 0.24 * n);
+        float rough = mix(0.26, 0.40, n);
+        // Subtle louver slats on HVAC sides
+        if (!isRoof && vScale.y > 0.6 && vScale.y < 2.2)
+        {
+            float louver = smoothstep(0.35, 0.65, sin(vWorldPos.y * 28.0) * 0.5 + 0.5);
+            metalAlb *= mix(0.68, 1.0, louver);
+        }
+        vec3 spec = evalGGX(N, V, L, rough, metalAlb * 0.9, NdotL, shadow);
+        vec3 diff = metalAlb * 0.28 * (hemiAmb * contactAO + NdotL * shadow * uSunColor * uSunIntensity * 0.55);
+        color = diff + spec;
+    }
+    else if (partKind >= 1.5 || isRoof)
+    {
+        // Precast concrete trim, parapets, floor-slab edges, mechanical penthouse, weathered roof membrane
+        vec2 pUV = isRoof ? vWorldPos.xz : vec2(vWorldPos.x + vWorldPos.z, vWorldPos.y);
+        float macro = fbm2D(pUV * 0.35 + bldgSeed * 3.7, 3);
+        float micro = fbm2D(pUV * 2.2 + bldgSeed * 9.1, 2);
+        vec3 concAlb = (isRoof ? mix(vFacadeTint * 0.34, vec3(0.14, 0.145, 0.155), 0.65) : vFacadeTint);
+        concAlb *= (0.82 + 0.22 * macro + 0.10 * micro);
+        // Slight weathering stain on horizontal top edges
+        float rough = mix(0.78, 0.93, macro * 0.6 + micro * 0.4);
+        if (isRoof) rough = mix(0.84, 0.94, macro);
+        concAlb *= mix(1.0, 0.72, dampZone * 0.35);
+        rough = mix(rough, 0.58, dampZone * 0.30);
+
+        vec3 spec = evalGGX(N, V, L, rough, vec3(0.04), NdotL, shadow);
+        color = concAlb * (hemiAmb * contactAO + NdotL * shadow * uSunColor * uSunIntensity * 0.88) + spec;
     }
     else
     {
-        // Determine facade tangent space for interior mapping.
+        // Tower shaft (partKind 0) or Ground-floor Retail Podium (partKind 1)
+        bool isRetail = (partKind >= 0.5 && partKind < 1.5);
         vec2 faceUV;
         vec3 localT;
         vec3 localB = vec3(0.0, 1.0, 0.0);
@@ -118,52 +206,87 @@ void main()
             localT = vec3(sign(vLocalNormal.z), 0.0, 0.0);
         }
 
-        // Window grid size (meters per room bay).
-        vec2 baySize = vec2(2.6, 3.0);
+        // Architectural bay sizing: taller wider storefronts for ground-floor retail podiums.
+        vec2 baySize = isRetail ? vec2(3.4, 3.2) : vec2(2.6, 3.1);
         vec2 cellCoord = faceUV / baySize;
         vec2 cellId = floor(cellCoord);
         vec2 cellF = fract(cellCoord);
 
-        // Recessed mullion / spandrel frame.
-        float frameX = step(0.11, cellF.x) * step(cellF.x, 0.89);
-        float frameY = step(0.18, cellF.y) * step(cellF.y, 0.86);
-        float isWindow = frameX * frameY * step(2.6, vLocalPos.y + vScale.y * 0.5);
+        // Mullions & spandrels: narrower anodized frames on curtain-wall towers & retail glazing.
+        float frameX = isRetail
+            ? step(0.055, cellF.x) * step(cellF.x, 0.945)
+            : step(0.095, cellF.x) * step(cellF.x, 0.905);
+        float frameY = isRetail
+            ? step(0.08, cellF.y) * step(cellF.y, 0.92)
+            : step(0.16, cellF.y) * step(cellF.y, 0.86);
+        float isWindow = frameX * frameY;
 
-        float roomSeed = hash12(cellId + vec2(vSeed * 17.3, vSeed * 5.9));
+        float roomSeed = hash12(cellId + vec2(bldgSeed * 17.3, bldgSeed * 5.9));
 
         if (isWindow > 0.5)
         {
-            // View vector in facade tangent space (parallax ray direction).
+            // Slight per-pane normal warp so glass curtain walls break up sky reflections naturally.
+            vec2 paneTilt = (vec2(hash12(cellId * 1.9 + bldgSeed), hash12(cellId * 3.1 + bldgSeed + 7.7)) - 0.5) * 0.032;
+            vec3 glassN = normalize(N + localT * paneTilt.x + localB * paneTilt.y);
+
             vec3 viewLocal = normalize(vec3(
                 dot(V, localT),
                 dot(V, localB),
-                -dot(V, N)
+                -dot(V, glassN)
             ));
-            vec3 interior = traceInteriorRoom(cellCoord, viewLocal, roomSeed);
+            vec3 interior = traceInteriorRoom(cellCoord, viewLocal, roomSeed, isRetail);
 
-            // Fresnel glass exterior reflection of Rayleigh sky.
-            float fresnel = 0.06 + 0.94 * pow(1.0 - max(dot(N, V), 0.0), 5.0);
-            vec3 R = reflect(-V, N);
+            // Subtle dark green/blue architectural low-E glazing tint.
+            vec3 glassTint = mix(vec3(0.68, 0.78, 0.80), vec3(0.58, 0.72, 0.76), fract(bldgSeed * 0.37));
+            interior *= glassTint;
+
+            // Crisp Fresnel reflection of Rayleigh/Mie sky dome at very low roughness (~0.03-0.07).
+            float NdotV = max(dot(glassN, V), 0.0);
+            float fresnel = 0.045 + 0.955 * pow(1.0 - NdotV, 5.0);
+            vec3 R = reflect(-V, glassN);
             vec3 skyRefl = evalAtmosphericSky(
-                vec3(R.x, max(R.y, 0.04), R.z), L, uSunColor, uRayleighScale, uMieScale
-            ) * 0.78;
+                vec3(R.x, max(R.y, 0.02), R.z), L, uSunColor, uRayleighScale, uMieScale
+            ) * 0.82 * glassTint;
 
-            // Sun specular highlight on glass panes.
-            float NdotH = max(dot(N, H), 0.0);
-            float spec = pow(NdotH, 96.0) * NdotL * uSunIntensity * 1.4;
+            float glassRough = mix(0.025, 0.065, hash12(cellId + 31.7));
+            vec3 spec = evalGGX(glassN, V, L, glassRough, vec3(0.045), max(dot(glassN, L), 0.0), shadow);
 
-            color = mix(interior, skyRefl, clamp(fresnel * 0.82, 0.08, 0.88)) + uSunColor * spec;
+            color = mix(interior, skyRefl, clamp(fresnel * 0.92 + 0.10, 0.10, 0.92)) + spec * 1.25;
         }
         else
         {
-            // Concrete / brushed metal facade frame with subtle noise roughness & AO.
-            float n = fbm2D(faceUV * 0.75 + vSeed * 11.0, 3);
-            vec3 facadeAlb = vFacadeTint * (0.82 + 0.30 * n);
-            float spandrelAO = 0.78 + 0.22 * smoothstep(0.0, 0.25, cellF.y);
-            vec3 amb = vec3(0.15, 0.21, 0.32) * facadeAlb * spandrelAO;
-            float NdotH = max(dot(N, H), 0.0);
-            float spec = pow(NdotH, 18.0) * 0.14 * NdotL * uSunIntensity;
-            color = amb + facadeAlb * NdotL * uSunColor * uSunIntensity * 0.85 + uSunColor * spec;
+            // Physical precast concrete panel / anodized mullion frame
+            bool isMullionEdge = (cellF.x < 0.13 || cellF.x > 0.87);
+            float panelMacro = hash12(cellId * 0.5 + bldgSeed * 2.3);
+            float fineNoise = fbm2D(faceUV * 1.1 + bldgSeed * 11.0, 3);
+            // Vertical rainwater streak grime under spandrel ledges/sills
+            float streak = fbm2D(vec2(faceUV.x * 2.6, faceUV.y * 0.22) + bldgSeed * 5.0, 3);
+            float underLedge = smoothstep(0.28, 0.0, cellF.y);
+            float grime = clamp(streak * underLedge * 0.65, 0.0, 0.45);
+
+            vec3 facadeAlb = vFacadeTint * (0.86 + 0.14 * panelMacro) * (0.88 + 0.20 * fineNoise);
+            facadeAlb *= (1.0 - grime * 0.52);
+
+            float rough = mix(0.76, 0.92, fineNoise);
+            vec3 F0 = vec3(0.04);
+
+            if (isMullionEdge && !isRetail)
+            {
+                // Anodized aluminum mullions: darker, smoother, subtly metallic
+                facadeAlb = mix(facadeAlb, vec3(0.22, 0.24, 0.27), 0.68);
+                rough = mix(0.25, 0.39, fineNoise);
+                F0 = vec3(0.26, 0.28, 0.31);
+            }
+
+            // Ground contact dampening/darkening
+            float baseZone = 1.0 - smoothstep(0.0, 2.8, vLocalPos.y + vScale.y * 0.5);
+            facadeAlb *= mix(1.0, 0.68, baseZone * 0.45);
+            rough = mix(rough, 0.55, baseZone * 0.35);
+
+            // Subtle spandrel recess AO under window sills
+            float spandrelAO = mix(0.72, 1.0, smoothstep(0.0, 0.24, cellF.y)) * contactAO;
+            vec3 spec = evalGGX(N, V, L, rough, F0, NdotL, shadow);
+            color = facadeAlb * (hemiAmb * spandrelAO + NdotL * shadow * uSunColor * uSunIntensity * 0.86) + spec;
         }
     }
 
@@ -177,6 +300,6 @@ void main()
 
     FragColor = vec4(color, 1.0);
     float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    bright = (lum > uBloomThreshold) ? vec3(min(color - uBloomThreshold, vec3(4.0))) : vec3(0.0);
+    vec3 bright = (lum > uBloomThreshold) ? vec3(min(color - uBloomThreshold, vec3(3.5))) : vec3(0.0);
     BrightColor = vec4(bright, 1.0);
 }
