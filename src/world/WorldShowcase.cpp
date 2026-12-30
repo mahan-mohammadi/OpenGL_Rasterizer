@@ -197,11 +197,11 @@ void WorldShowcase::generateRidgedTerrainAndErode()
 
             float h = 0.04f + islandMask * (0.14f + base * 0.28f) + mountainMask * ridge * 0.88f;
 
-            // Flatten a reclaimed harbor plateau for the procedural city.
+            // Flatten a crisp reclaimed harbor plateau for the procedural city & hardscape.
             const float distCity = glm::length(glm::vec2(wx, wz) - m_cityCenter);
-            const float cityFlat = 1.0f - smoothstepf(m_cityRadius * 0.78f, m_cityRadius * 1.18f, distCity);
+            const float cityFlat = 1.0f - smoothstepf(m_cityRadius * 0.90f, m_cityRadius * 1.15f, distCity);
             const float harborHeight = (m_waterLevel + 1.85f) / kHeightScale;
-            h = h + (harborHeight - h) * cityFlat * 0.96f;
+            h = h + (harborHeight - h) * cityFlat;
 
             // Carve a scenic bay on the south-west edge.
             const float distBay = glm::length(glm::vec2(wx - 42.0f, wz - 58.0f));
@@ -600,6 +600,96 @@ void WorldShowcase::buildCityMeshes()
 
     if (m_smokeEmitters.empty())
         m_smokeEmitters.emplace_back(m_cityCenter.x, m_waterLevel + 18.0f, m_cityCenter.y);
+
+    // 7. Grounded Urban Hardscape: asphalt road grid, concrete sidewalks, central plaza,
+    //    perimeter retaining walls, planter beds, streetlights, bollards & benches.
+    const float plateauY = m_waterLevel + 1.85f;
+    const float roadY = plateauY + 0.04f;
+    const float sidewalkY = plateauY + 0.16f;
+    const float gridSpacing = 8.6f;
+    const float roadHalfW = 1.25f;
+    const glm::vec3 asphaltCol(0.11f, 0.115f, 0.125f);
+    const glm::vec3 sidewalkCol(0.48f, 0.47f, 0.45f);
+    const glm::vec3 wallCol(0.42f, 0.41f, 0.39f);
+    const glm::vec3 steelDark(0.18f, 0.20f, 0.23f);
+
+    // Asphalt road corridors between blocks (indices -2..2 half-way lines)
+    for (int g = -2; g <= 3; ++g)
+    {
+        const float offset = (static_cast<float>(g) - 0.5f) * gridSpacing;
+        const float span = gridSpacing * 6.2f;
+        // East-West avenue
+        pushBox({m_cityCenter.x, roadY, m_cityCenter.y + offset},
+                {span, 0.18f, roadHalfW * 2.0f}, asphaltCol, 300.0f + g, 0.4f);
+        // North-South avenue
+        pushBox({m_cityCenter.x + offset, roadY, m_cityCenter.y},
+                {roadHalfW * 2.0f, 0.18f, span}, asphaltCol, 310.0f + g, 0.4f);
+    }
+
+    // Concrete sidewalk aprons beneath every city block & central paved plaza
+    for (int gz = -3; gz <= 3; ++gz)
+    {
+        for (int gx = -3; gx <= 3; ++gx)
+        {
+            const float bx = m_cityCenter.x + static_cast<float>(gx) * gridSpacing;
+            const float bz = m_cityCenter.y + static_cast<float>(gz) * gridSpacing;
+            const float dist = glm::length(glm::vec2(bx, bz) - m_cityCenter);
+            if (dist > m_cityRadius * 0.90f) continue;
+
+            const float padSize = gridSpacing - roadHalfW * 2.0f + 0.15f;
+            const float padH = (gx == 0 && gz == 0) ? 0.30f : 0.24f;
+            const glm::vec3 padCol = (gx == 0 && gz == 0) ? glm::vec3(0.54f, 0.52f, 0.49f) : sidewalkCol;
+            pushBox({bx, sidewalkY - 0.04f, bz}, {padSize, padH, padSize}, padCol, 350.0f + gx * 7 + gz, 0.5f);
+
+            // Human-scale urban furniture along central plaza
+            if (gx == 0 && gz == 0)
+            {
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    // Low concrete seating/planter walls framing the plaza
+                    pushBox({bx + side * 2.4f, sidewalkY + 0.26f, bz}, {0.42f, 0.52f, 3.6f}, wallCol, 380.0f + side, 0.2f);
+                    // Plaza benches
+                    pushBox({bx + side * 1.4f, sidewalkY + 0.24f, bz - 1.2f}, {0.45f, 0.22f, 1.45f}, glm::vec3(0.32f, 0.23f, 0.16f), 385.0f, 0.2f);
+                    pushBox({bx + side * 1.4f, sidewalkY + 0.24f, bz + 1.2f}, {0.45f, 0.22f, 1.45f}, glm::vec3(0.32f, 0.23f, 0.16f), 386.0f, 0.2f);
+                }
+                // Corner bollards around plaza
+                for (int sx = -1; sx <= 1; sx += 2)
+                {
+                    for (int sz = -1; sz <= 1; sz += 2)
+                    {
+                        pushBox({bx + sx * 2.8f, sidewalkY + 0.32f, bz + sz * 2.8f},
+                                {0.20f, 0.64f, 0.20f}, steelDark, 390.0f, 0.3f);
+                    }
+                }
+            }
+            else if (std::abs(gx) <= 2 && std::abs(gz) <= 2 && ((gx + gz) & 1) == 0)
+            {
+                // Streetlights at alternating intersections
+                const float lx = bx + padSize * 0.45f;
+                const float lz = bz + padSize * 0.45f;
+                pushBox({lx, sidewalkY + 1.6f, lz}, {0.10f, 3.2f, 0.10f}, steelDark, 400.0f + gx, 0.3f);
+                pushBox({lx + 0.32f, sidewalkY + 3.15f, lz}, {0.70f, 0.10f, 0.18f}, steelDark * 1.2f, 401.0f + gz, 0.3f);
+                // Sidewalk corner bollards
+                pushBox({lx - 0.35f, sidewalkY + 0.28f, lz + 0.25f}, {0.16f, 0.56f, 0.16f}, wallCol * 0.9f, 405.0f, 0.2f);
+            }
+        }
+    }
+
+    // Perimeter concrete harbor seawall / retaining wall where the city meets the water & slope
+    const int segs = 28;
+    for (int i = 0; i < segs; ++i)
+    {
+        const float a = static_cast<float>(i) / static_cast<float>(segs) * 6.2831853f;
+        const float r = m_cityRadius * 0.93f;
+        const float wx = m_cityCenter.x + std::cos(a) * r;
+        const float wz = m_cityCenter.y + std::sin(a) * r;
+        const float segLen = (6.2831853f * r / static_cast<float>(segs)) * 1.12f;
+        glm::mat4 wm(1.0f);
+        wm = glm::translate(wm, glm::vec3(wx, plateauY - 0.85f, wz));
+        wm = glm::rotate(wm, -a, glm::vec3(0.0f, 1.0f, 0.0f));
+        wm = glm::scale(wm, glm::vec3(0.95f, 2.3f, segLen));
+        instances.push_back({wm, glm::vec4(wallCol, 420.0f + i + 0.2f)});
+    }
 
     glGenVertexArrays(1, &m_cityVao);
     glGenBuffers(1, &m_cityVbo);

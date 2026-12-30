@@ -155,7 +155,51 @@ void main()
     float contactAO = mix(0.62, 1.0, smoothstep(0.0, 2.2, vLocalPos.y + vScale.y * 0.5));
     float dampZone = 1.0 - smoothstep(1.2, 3.6, heightAboveWater);
 
-    if (partKind >= 2.5)
+    if (partKind >= 4.5)
+    {
+        // Concrete sidewalks & plaza paving tiles with expansion-joint grid & subtle dirt variation
+        vec2 pUV = vWorldPos.xz;
+        float tileSize = 1.65;
+        vec2 tf = fract(pUV / tileSize);
+        float joint = smoothstep(0.02, 0.055, tf.x) * smoothstep(0.02, 0.055, tf.y)
+                    * smoothstep(0.02, 0.055, 1.0 - tf.x) * smoothstep(0.02, 0.055, 1.0 - tf.y);
+        float tileHash = hash12(floor(pUV / tileSize));
+        float macro = fbm2D(pUV * 0.28, 3);
+        float micro = fbm2D(pUV * 2.6, 2);
+        vec3 paveAlb = vFacadeTint * (0.86 + 0.14 * tileHash) * (0.88 + 0.18 * macro + 0.08 * micro);
+        paveAlb *= mix(0.62, 1.0, joint);
+        float rough = mix(0.80, 0.93, micro);
+        paveAlb *= mix(1.0, 0.72, dampZone * 0.30);
+        vec3 spec = evalGGX(N, V, L, rough, vec3(0.04), NdotL, shadow);
+        color = paveAlb * (hemiAmb + NdotL * shadow * uSunColor * uSunIntensity * 0.86) + spec;
+    }
+    else if (partKind >= 3.5)
+    {
+        // Asphalt road surface with tire-wear tracks, oil stains, high-frequency aggregate & dashed lane markings
+        vec2 pUV = vWorldPos.xz;
+        float agg = fbm2D(pUV * 5.2, 3);
+        float patchNoise = fbm2D(pUV * 0.35 + 11.7, 3);
+        float oil = smoothstep(0.68, 0.84, fbm2D(pUV * 0.9 + 3.3, 3));
+        vec3 roadAlb = vFacadeTint * (0.78 + 0.34 * agg) * (0.84 + 0.24 * patchNoise);
+        roadAlb *= (1.0 - oil * 0.32);
+
+        // Subtle dashed center lane stripe along road centerlines
+        vec2 localRoad = vLocalPos.xz;
+        float isEW = step(vScale.z, vScale.x);
+        float across = isEW > 0.5 ? abs(localRoad.y) : abs(localRoad.x);
+        float along = isEW > 0.5 ? pUV.x : pUV.y;
+        float laneLine = smoothstep(0.09, 0.04, across) * step(0.45, fract(along * 0.32));
+        float tireWear = exp(-pow((across - 0.58) / 0.28, 2.0));
+        roadAlb *= (1.0 - tireWear * 0.22);
+        roadAlb = mix(roadAlb, vec3(0.76, 0.72, 0.58) * (0.82 + 0.18 * agg), laneLine * 0.78);
+
+        float rough = mix(0.72, 0.90, agg);
+        rough = mix(rough, 0.42, oil * 0.65);
+        rough = mix(rough, 0.56, tireWear * 0.40);
+        vec3 spec = evalGGX(N, V, L, rough, vec3(0.04), NdotL, shadow);
+        color = roadAlb * (hemiAmb + NdotL * shadow * uSunColor * uSunIntensity * 0.85) + spec;
+    }
+    else if (partKind >= 2.5)
     {
         // Anodized metal / HVAC chillers / ducts / pilasters (roughness ~0.26-0.40)
         float n = fbm2D(vWorldPos.xz * 1.4 + vWorldPos.y * 0.8 + bldgSeed, 3);
