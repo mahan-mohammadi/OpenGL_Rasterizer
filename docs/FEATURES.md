@@ -9,15 +9,15 @@ Every rendering, procedural-generation, simulation, and gameplay system implemen
 | **Ridged Fractal Terrain** | Multi-octave domain-warped FBM + ridged multifractal elevation synthesis with island masking and harbor plateau flattening | `src/world/WorldShowcase.cpp`, `assets/shaders/include/noise.glsl` |
 | **Hydraulic Erosion** | 55,000-droplet particle-based erosion simulation (inertia, gravity, sediment capacity, evaporation, 3×3 weighted brush) generating height + flow/deposition erosion maps | `src/world/WorldShowcase.cpp` |
 | **Geometry Clipmaps** | 4 nested camera-centered concentric LOD ring meshes with vertex-shader grid snapping and optional `--clipmap-lod` visualization | `src/world/WorldShowcase.cpp`, `assets/shaders/terrain_clipmap.vert` |
-| **Texture Splatting** | Elevation, slope, and hydraulic-erosion-mask blending across sand, grass, moss, rock, deposited sediment, wet shoreline, and alpine snow with procedural micro-detail normals and roughness | `assets/shaders/terrain_clipmap.frag` |
+| **Triplanar Geological Terrain** | Elevation, slope, and hydraulic-erosion-mask blending across wet shore sand/pebbles, muted meadow grass, moss, stratified triplanar rock (zero cliff stretching), deposited sediment, and alpine snow with rotated dual-scale anti-tiling and anchored boulders | `assets/shaders/terrain_clipmap.frag`, `src/world/WorldShowcase.cpp` |
 | **Procedural Noise** | Shared GLSL noise library: hash, 2D/3D value noise, FBM, ridged FBM, Worley | `assets/shaders/include/noise.glsl` |
 
 ## Water, Atmosphere & Volumetrics
 
 | Feature | Implementation | Source Files |
 | --- | --- | --- |
-| **Ocean Wave Spectrum** | 8-wave directional Gerstner wave superposition with analytic normals, Jacobian crest foam, Beer–Lambert shallow/deep absorption, Fresnel sky reflection, subsurface wave translucency, and GGX sun glitter | `assets/shaders/ocean.vert`, `assets/shaders/ocean.frag` |
-| **Rayleigh & Mie Scattering** | Analytic physically inspired atmospheric sky radiance, sunset ozone band, sun disk/aureole, and distance-based aerial perspective | `assets/shaders/include/atmosphere.glsl`, `assets/shaders/skybox.frag` |
+| **Optical Ocean Water** | 8-wave directional Gerstner wave spectrum with analytic normals, Jacobian crest foam, Beer–Lambert spectral depth absorption revealing seabed caustics, crisp Fresnel sky reflection, multi-octave ripples, wave translucency, and thin lacy shoreline foam | `assets/shaders/ocean.vert`, `assets/shaders/ocean.frag` |
+| **Rayleigh & Mie Scattering** | Physical daylight sun-to-sky ratio, cool hemisphere ambient contrast, sunset ozone band, tight solar aureole, and foreground-clear aerial perspective | `assets/shaders/include/atmosphere.glsl`, `assets/shaders/skybox.frag` |
 | **Volumetric Clouds** | Raymarched cloud slab with FBM density erosion, Henyey–Greenstein phase function, Beer–Lambert self-shadowing, powder effect, and horizon fade | `assets/shaders/skybox.frag`, `assets/shaders/include/atmosphere.glsl` |
 | **Volumetric Smoke** | Camera-facing soft billboard smoke plumes rising from procedural city rooftops with FBM erosion and directional sun lighting | `assets/shaders/smoke_particle.vert`, `assets/shaders/smoke_particle.frag`, `src/world/WorldShowcase.cpp` |
 | **Particle Simulation** | CPU-simulated rising smoke puffs and sunlit drifting dust/spark/spray particles with lifetime recycling and instanced dynamic VBO upload | `src/world/WorldShowcase.cpp`, `assets/shaders/smoke_particle.vert` |
@@ -26,9 +26,9 @@ Every rendering, procedural-generation, simulation, and gameplay system implemen
 
 | Feature | Implementation | Source Files |
 | --- | --- | --- |
-| **Procedural City** | Coastal skyline generator producing varied skyscrapers, stepped penthouses, and rooftop smoke emitters | `src/world/WorldShowcase.cpp` |
-| **Interior Mapping** | Tangent-space ray–box intersection inside procedural window grids rendering 3D room depth, walls, floors, ceilings, Venetian blinds, seeded warm/cool lights, and Fresnel glass reflection | `assets/shaders/building_interior.vert`, `assets/shaders/building_interior.frag` |
-| **Procedural Foliage** | 900 instanced multi-tier pine trees and 2,400 crossed grass tufts placed by height, slope, and city exclusion mask with wind sway | `src/world/WorldShowcase.cpp`, `assets/shaders/foliage.vert` |
+| **Architectural City & Hardscape** | Multi-part coastal skyline (podium retail bases, setback wings, protruding pilasters & slab edges, parapets, asymmetric mechanical penthouses/HVAC) grounded on flattened asphalt roads (tire tracks, lane markings, oil stains), tiled sidewalks, central plaza furniture, streetlights, bollards, and a harbor seawall | `src/world/WorldShowcase.cpp` |
+| **Physical Glazing & Interior Mapping** | Precast concrete panel noise, vertical rainwater grime, anodized aluminum mullions, low-E blue-green glass with per-pane normal warp, Fresnel sky reflections, cascade shadow reception, and ray–box 3D interior rooms with varied blinds and daytime occupancy | `assets/shaders/building_interior.vert`, `assets/shaders/building_interior.frag` |
+| **Botanical Foliage & Ecology** | Density-clustered multi-branching conifers (tapered bark trunks + drooping whorls of alpha-tested needle-spray branch cards) with height/age variation, interior-to-tip crown AO, waxy needle sheen, backlit SSS, and patchy dry meadow grass | `src/world/WorldShowcase.cpp`, `assets/shaders/foliage.vert`, `assets/shaders/foliage.frag` |
 | **Subsurface Scattering** | Wrapped diffuse + view-dependent back-scattered translucency for backlit foliage and ocean wave crests | `assets/shaders/foliage.frag`, `assets/shaders/ocean.frag` |
 | **Instancing & Many Meshes** | Hardware instancing across world showcase (`WorldShowcase`) plus 10,000-object frustum-culled benchmark scene (`--scene stress`) | `src/renderer/Mesh.cpp`, `src/renderer/Scene.cpp`, `src/world/WorldShowcase.cpp` |
 

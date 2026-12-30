@@ -33,9 +33,9 @@ void main()
     bool isTrunk = (vTexCoord.x < -0.5);
     vec3 color = vec3(0.0);
 
-    // Physical cool-sky / warm-ground hemisphere fill matching Phase 1 daylight ratio.
-    vec3 skyAmb = vec3(0.11, 0.16, 0.26) * (0.45 + 0.55 * N.y);
-    vec3 groundAmb = vec3(0.055, 0.05, 0.04) * (0.5 - 0.5 * N.y);
+    // Physical cool-sky / warm-ground hemisphere fill (lifted slightly for translucent conifer canopy scatter).
+    vec3 skyAmb = vec3(0.18, 0.24, 0.36) * (0.50 + 0.50 * N.y);
+    vec3 groundAmb = vec3(0.09, 0.085, 0.065) * (0.5 - 0.5 * N.y);
     vec3 hemiAmb = skyAmb + groundAmb;
 
     if (isTrunk)
@@ -63,10 +63,10 @@ void main()
         float microVar = fbm2D(vWorldPos.xz * 1.8 + vWorldPos.y * 2.4, 2);
         vec3 albedo = vTint * (0.72 + 0.48 * microVar);
 
-        // Deep interior-to-tip crown AO so trees have rich 3D volume instead of flat cones
-        float radialAO = smoothstep(0.03, 0.34, length(vLocalPos.xz));
-        float heightAO = mix(0.40, 1.0, vHeightMask);
-        float ao = clamp(mix(0.36, 1.0, radialAO * 0.65 + heightAO * 0.35), 0.32, 1.0);
+        // Deep interior-to-tip crown AO so trees have rich 3D volume without crushing to black
+        float radialAO = smoothstep(0.02, 0.32, length(vLocalPos.xz));
+        float heightAO = mix(0.55, 1.0, vHeightMask);
+        float ao = clamp(mix(0.48, 1.0, radialAO * 0.65 + heightAO * 0.35), 0.46, 1.0);
 
         // Wrapped diffuse through needle clusters
         float wrap = max((dot(N, L) + 0.36) / 1.36, 0.0);

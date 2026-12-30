@@ -47,10 +47,10 @@ All images below are actual native renderer output (no AI-generated imagery, ups
 
 | System | Implementation |
 | --- | --- |
-| **Procedural Terrain** | Ridged fractal elevation, domain warp, 55,000-droplet hydraulic erosion (flow + deposition maps), 4-level geometry clipmaps, elevation/slope/erosion texture splatting |
-| **Water & Atmosphere** | 8-wave directional ocean wave spectrum (Fresnel, foam, Beer–Lambert absorption, wave SSS), analytic Rayleigh/Mie scattering, aerial perspective, raymarched volumetric clouds |
-| **City & Volumetrics** | Procedural coastal skyline with tangent-space ray–box interior mapping, rising volumetric smoke plumes, drifting sunlit spark/dust particle simulation |
-| **Foliage & Instancing** | 900 instanced pine trees + 2,400 wind-swayed grass tufts with subsurface scattering, plus a 10,000-object frustum-culled benchmark scene |
+| **Procedural Terrain** | Ridged fractal elevation, domain warp, 55,000-droplet hydraulic erosion, 4-level geometry clipmaps, triplanar stratified rock PBR (zero cliff stretching), dual-scale anti-tiling, wet shoreline, and anchored rock outcrops |
+| **Water & Atmosphere** | 8-wave directional ocean spectrum (Beer–Lambert depth absorption, chromatic seabed caustics, Fresnel reflections, lacy shoreline foam), Rayleigh/Mie scattering with clear foreground aerial perspective, raymarched volumetric clouds |
+| **City & Urban Hardscape** | Multi-part architectural towers (podiums, setback wings, slab edges, pilasters, parapets, HVAC penthouses) with low-E glazing, per-pane normal warp, rainwater grime, cascade shadows, asphalt roads, tiled sidewalks, plaza furniture, streetlights, and harbor seawall |
+| **Foliage & Instancing** | Density-clustered multi-branching conifers with alpha-tested needle-spray cards, rough bark trunks, interior crown AO, backlit SSS, patchy dry grass, plus a 10,000-object frustum-culled benchmark scene |
 | **Physically Based Shading** | Cook–Torrance GGX, metallic/roughness, normal/roughness/AO/emissive maps, clearcoat, anisotropy, Charlie sheen, iridescence, split-sum IBL |
 | **Optical Materials** | Screen-space transmission, Fresnel, Beer–Lambert absorption, rough refraction, RGB dispersion |
 | **Hybrid Reflections** | Mirrored-camera planar captures, cached box-projected cubemap probes, legacy SSR, half-resolution Hi-Z SSR, temporal stabilization |

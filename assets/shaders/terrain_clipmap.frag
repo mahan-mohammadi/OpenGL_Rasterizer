@@ -129,17 +129,17 @@ void main()
     // Natural biome splat weights with noise-broken transitions (never smooth painted gradients).
     float h = vHeight - uWaterLevel;
     float edgeNoise = (macro - 0.5) * 0.45 + (micro - 0.5) * 0.25;
-    float wSand = smoothstep(3.2, -0.4, h + (macro - 0.5) * 1.8) * (1.0 - smoothstep(0.16, 0.36, slope));
-    float wSnow = smoothstep(21.0, 33.0, h + (macro - 0.5) * 5.2 - slope * 15.0);
-    float wRock = smoothstep(0.14, 0.38, slope + edgeNoise * 0.16);
+    float wSand = smoothstep(1.35, -0.35, h + (macro - 0.5) * 0.95) * (1.0 - smoothstep(0.14, 0.34, slope));
+    float wSnow = smoothstep(23.0, 35.0, h + (macro - 0.5) * 5.2 - slope * 15.0);
+    float wRock = smoothstep(0.13, 0.36, slope + edgeNoise * 0.16);
     float wGrass = clamp(1.0 - wSand - wSnow - wRock, 0.0, 1.0);
 
-    // Restrained, real-world geological albedo palette (no synthetic bright green).
-    vec3 cSand = mix(vec3(0.28, 0.24, 0.18), vec3(0.40, 0.35, 0.27), pebbles * 0.65 + micro * 0.35);
-    vec3 cDryGrass = mix(vec3(0.16, 0.17, 0.085), vec3(0.24, 0.21, 0.115), macro);
-    vec3 cMeadow = mix(vec3(0.085, 0.135, 0.055), vec3(0.14, 0.175, 0.08), micro);
-    vec3 cGrass = mix(cMeadow, cDryGrass, smoothstep(0.32, 0.72, macro + slope * 0.35));
-    vec3 cMoss = vec3(0.055, 0.095, 0.042);
+    // Restrained, real-world geological albedo palette (rich earth, muted olive, dark rock).
+    vec3 cSand = mix(vec3(0.22, 0.19, 0.14), vec3(0.32, 0.27, 0.20), pebbles * 0.65 + micro * 0.35);
+    vec3 cDryGrass = mix(vec3(0.11, 0.125, 0.058), vec3(0.17, 0.155, 0.078), macro);
+    vec3 cMeadow = mix(vec3(0.058, 0.095, 0.038), vec3(0.105, 0.135, 0.055), micro);
+    vec3 cGrass = mix(cMeadow, cDryGrass, smoothstep(0.30, 0.72, macro + slope * 0.35));
+    vec3 cMoss = vec3(0.042, 0.072, 0.030);
     cGrass = mix(cGrass, cMoss, smoothstep(7.0, 18.0, h) * 0.48);
 
     vec3 cRockDark = vec3(0.11, 0.105, 0.10);

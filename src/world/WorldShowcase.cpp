@@ -710,17 +710,17 @@ void WorldShowcase::buildCityMeshes()
         const bool isCliff = (slope > 0.38f && rh > m_waterLevel + 1.5f);
         if (!isCoast && !isCliff) continue;
 
-        const float sx = 1.2f + r01(rockRng) * 2.8f;
-        const float sy = 0.8f + r01(rockRng) * 1.9f;
-        const float sz = 1.2f + r01(rockRng) * 2.6f;
+        const float sx = 1.4f + r01(rockRng) * 2.6f;
+        const float sy = 0.45f + r01(rockRng) * 0.85f;
+        const float sz = 1.3f + r01(rockRng) * 2.4f;
         glm::mat4 rm(1.0f);
-        // Anchor ~38% into terrain so boulders never float on slopes
-        rm = glm::translate(rm, glm::vec3(rx, rh + sy * 0.14f, rz));
+        // Anchor ~50% into terrain so weathered rock ledges sit naturally without floating
+        rm = glm::translate(rm, glm::vec3(rx, rh - sy * 0.05f, rz));
         rm = glm::rotate(rm, r01(rockRng) * 6.2831853f, glm::vec3(0.0f, 1.0f, 0.0f));
-        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.45f, glm::vec3(1.0f, 0.0f, 0.0f));
-        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.45f, glm::vec3(0.0f, 0.0f, 1.0f));
+        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.40f, glm::vec3(1.0f, 0.0f, 0.0f));
+        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.40f, glm::vec3(0.0f, 0.0f, 1.0f));
         rm = glm::scale(rm, glm::vec3(sx, sy, sz));
-        const glm::vec3 rockTint = glm::mix(glm::vec3(0.18f, 0.175f, 0.17f), glm::vec3(0.30f, 0.28f, 0.25f), r01(rockRng));
+        const glm::vec3 rockTint = glm::mix(glm::vec3(0.14f, 0.135f, 0.13f), glm::vec3(0.24f, 0.22f, 0.195f), r01(rockRng));
         instances.push_back({rm, glm::vec4(rockTint, 500.0f + placedRocks + 0.2f)});
         ++placedRocks;
     }
@@ -914,10 +914,10 @@ void WorldShowcase::buildFoliageMeshes()
         m = glm::rotate(m, (u01(rng) - 0.5f) * 0.08f, glm::vec3(1, 0, 0)); // subtle natural lean
         m = glm::scale(m, glm::vec3(s * aspectVar, s, s * aspectVar));
 
-        // Darker, muted spruce/olive needle palette (never bright cartoon green)
-        const glm::vec3 spruceDark(0.045f, 0.095f, 0.055f);
-        const glm::vec3 spruceOlive(0.115f, 0.165f, 0.082f);
-        const glm::vec3 dryNeedle(0.145f, 0.140f, 0.075f);
+        // Darker, muted spruce/olive needle palette (never bright cartoon green, never pure black)
+        const glm::vec3 spruceDark(0.075f, 0.135f, 0.078f);
+        const glm::vec3 spruceOlive(0.145f, 0.205f, 0.105f);
+        const glm::vec3 dryNeedle(0.180f, 0.172f, 0.095f);
         glm::vec3 col = glm::mix(spruceDark, spruceOlive, u01(rng));
         if (u01(rng) > 0.80f) col = glm::mix(col, dryNeedle, 0.45f);
         trees.push_back({m, glm::vec4(col, u01(rng))});
