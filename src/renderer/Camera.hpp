@@ -43,7 +43,14 @@ public:
 
     void lookAt(const glm::vec3& eye, const glm::vec3& target);
     void setMovementSpeed(float speed);
+    void setPosition(const glm::vec3& newPosition);
 
+    const glm::vec3& getPosition() const;
+    const glm::vec3& getFront() const;
+    const glm::vec3& getRight() const;
+    const glm::vec3& getUp() const;
+    float getYaw() const;
+    float getPitch() const;
     float getZoom() const;
 
 private:

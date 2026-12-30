@@ -207,7 +207,8 @@ std::unique_ptr<Mesh> Model::processMesh(
             material,
             aiTextureType_DIFFUSE,
             "texture_diffuse",
-            scene
+            scene,
+            true
         );
         if (diffuseTextures.empty())
         {
@@ -215,7 +216,8 @@ std::unique_ptr<Mesh> Model::processMesh(
                 material,
                 aiTextureType_BASE_COLOR,
                 "texture_diffuse",
-                scene
+                scene,
+                true
             );
         }
         appendTextures(textures, std::move(diffuseTextures));
@@ -224,7 +226,8 @@ std::unique_ptr<Mesh> Model::processMesh(
             material,
             aiTextureType_NORMALS,
             "texture_normal",
-            scene
+            scene,
+            false
         );
         if (normalTextures.empty())
         {
@@ -232,7 +235,8 @@ std::unique_ptr<Mesh> Model::processMesh(
                 material,
                 aiTextureType_NORMAL_CAMERA,
                 "texture_normal",
-                scene
+                scene,
+                false
             );
         }
         appendTextures(textures, std::move(normalTextures));
@@ -241,7 +245,8 @@ std::unique_ptr<Mesh> Model::processMesh(
             material,
             aiTextureType_METALNESS,
             "texture_metallicRoughness",
-            scene
+            scene,
+            false
         );
         if (mrTextures.empty())
         {
@@ -249,7 +254,8 @@ std::unique_ptr<Mesh> Model::processMesh(
                 material,
                 aiTextureType_DIFFUSE_ROUGHNESS,
                 "texture_metallicRoughness",
-                scene
+                scene,
+                false
             );
         }
         appendTextures(textures, std::move(mrTextures));
@@ -258,7 +264,8 @@ std::unique_ptr<Mesh> Model::processMesh(
             material,
             aiTextureType_AMBIENT_OCCLUSION,
             "texture_ao",
-            scene
+            scene,
+            false
         );
         if (aoTextures.empty())
         {
@@ -266,7 +273,8 @@ std::unique_ptr<Mesh> Model::processMesh(
                 material,
                 aiTextureType_LIGHTMAP,
                 "texture_ao",
-                scene
+                scene,
+                false
             );
         }
         appendTextures(textures, std::move(aoTextures));
@@ -275,10 +283,30 @@ std::unique_ptr<Mesh> Model::processMesh(
             material,
             aiTextureType_EMISSIVE,
             "texture_emissive",
-            scene
+            scene,
+            true
         );
         const bool hasEmissiveTex = !emissiveTextures.empty();
         appendTextures(textures, std::move(emissiveTextures));
+
+        auto heightTextures = loadMaterialTextures(
+            material,
+            aiTextureType_HEIGHT,
+            "texture_height",
+            scene,
+            false
+        );
+        if (heightTextures.empty())
+        {
+            heightTextures = loadMaterialTextures(
+                material,
+                aiTextureType_DISPLACEMENT,
+                "texture_height",
+                scene,
+                false
+            );
+        }
+        appendTextures(textures, std::move(heightTextures));
 
         MaterialParams params;
         if (m_isGltf) { params.albedo=glm::vec3(1); params.metallic=1; params.roughness=1; params.thickness=0; }
@@ -394,10 +422,12 @@ std::vector<Texture> Model::loadMaterialTextures(
     const aiMaterial* material,
     aiTextureType type,
     const std::string& typeName,
-    const aiScene* scene
+    const aiScene* scene,
+    bool srgb
 )
 {
     std::vector<Texture> result;
+    const std::string csPrefix = srgb ? "srgb:" : "lin:";
 
     for (unsigned int i = 0; i < material->GetTextureCount(type); ++i)
     {
@@ -421,7 +451,7 @@ std::vector<Texture> Model::loadMaterialTextures(
                 continue;
             }
 
-            const std::string key = "embedded:" + relativePath;
+            const std::string key = csPrefix + "embedded:" + relativePath;
 
             auto cached = textureCache.find(key);
 
@@ -431,7 +461,7 @@ std::vector<Texture> Model::loadMaterialTextures(
             }
             else
             {
-                id = loadEmbeddedTexture(embedded);
+                id = loadEmbeddedTexture(embedded, srgb);
 
                 if (!id)
                     continue;
@@ -452,7 +482,7 @@ std::vector<Texture> Model::loadMaterialTextures(
             const std::filesystem::path fullPath =
                 (directory / relativePath).lexically_normal();
 
-            const std::string key = fullPath.string();
+            const std::string key = csPrefix + fullPath.string();
 
             auto cached = textureCache.find(key);
 
@@ -462,7 +492,7 @@ std::vector<Texture> Model::loadMaterialTextures(
             }
             else
             {
-                id = loadTexture(fullPath);
+                id = loadTexture(fullPath, srgb);
 
                 if (!id)
                     continue;
@@ -478,7 +508,27 @@ std::vector<Texture> Model::loadMaterialTextures(
     return result;
 }
 
-GLuint Model::loadTexture(const std::filesystem::path& path)
+static void applyAnisotropicFiltering()
+{
+    if (GLAD_GL_EXT_texture_filter_anisotropic)
+    {
+        GLfloat maxAniso = 1.0f;
+        glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, &maxAniso);
+        glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, std::min(maxAniso, 8.0f));
+    }
+}
+
+static GLint chooseInternalFormat(GLenum format, bool srgb)
+{
+    if (srgb)
+    {
+        if (format == GL_RGBA) return GL_SRGB8_ALPHA8;
+        if (format == GL_RGB)  return GL_SRGB8;
+    }
+    return static_cast<GLint>(format);
+}
+
+GLuint Model::loadTexture(const std::filesystem::path& path, bool srgb)
 {
     int width = 0;
     int height = 0;
@@ -522,7 +572,7 @@ GLuint Model::loadTexture(const std::filesystem::path& path)
     glTexImage2D(
         GL_TEXTURE_2D,
         0,
-        static_cast<GLint>(format),
+        chooseInternalFormat(format, srgb),
         width,
         height,
         0,
@@ -541,16 +591,9 @@ GLuint Model::loadTexture(const std::filesystem::path& path)
 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_MIN_FILTER,
-        GL_LINEAR_MIPMAP_LINEAR
-    );
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_MAG_FILTER,
-        GL_LINEAR
-    );
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    applyAnisotropicFiltering();
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glBindTexture(GL_TEXTURE_2D, 0);
@@ -560,7 +603,7 @@ GLuint Model::loadTexture(const std::filesystem::path& path)
     return texture;
 }
 
-GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
+GLuint Model::loadEmbeddedTexture(const aiTexture* texture, bool srgb)
 {
     if (!texture || !texture->pcData)
         return 0;
@@ -569,13 +612,14 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
     int height = 0;
     int channels = 0;
 
-    stbi_uc* data = nullptr;
+    stbi_uc* stbiData = nullptr;
+    std::vector<stbi_uc> rawRgba;
+    const stbi_uc* uploadPtr = nullptr;
 
     GLenum format = GL_RGBA;
 
     if (texture->mHeight == 0)
     {
-        // Compressed embedded image: mWidth is the byte count.
         if (texture->mWidth >
             static_cast<unsigned int>(std::numeric_limits<int>::max()))
         {
@@ -583,7 +627,7 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
             return 0;
         }
 
-        data = stbi_load_from_memory(
+        stbiData = stbi_load_from_memory(
             reinterpret_cast<const stbi_uc*>(texture->pcData),
             static_cast<int>(texture->mWidth),
             &width,
@@ -592,7 +636,7 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
             0
         );
 
-        if (!data)
+        if (!stbiData)
         {
             std::cerr << "Failed to decode embedded texture\n";
             return 0;
@@ -606,37 +650,34 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
             case 4: format = GL_RGBA; break;
 
             default:
-                stbi_image_free(data);
+                stbi_image_free(stbiData);
                 return 0;
         }
+        uploadPtr = stbiData;
     }
     else
     {
-        // Uncompressed Assimp texels are stored as BGRA.
         width = static_cast<int>(texture->mWidth);
         height = static_cast<int>(texture->mHeight);
-        format = GL_BGRA;
-
-        data = new stbi_uc[
+        rawRgba.resize(
             static_cast<std::size_t>(width) *
             static_cast<std::size_t>(height) * 4
-        ];
+        );
 
         for (int i = 0; i < width * height; ++i)
         {
             const aiTexel& texel = texture->pcData[i];
-
-            data[i * 4 + 0] = texel.r;
-            data[i * 4 + 1] = texel.g;
-            data[i * 4 + 2] = texel.b;
-            data[i * 4 + 3] = texel.a;
+            rawRgba[static_cast<std::size_t>(i) * 4 + 0] = texel.r;
+            rawRgba[static_cast<std::size_t>(i) * 4 + 1] = texel.g;
+            rawRgba[static_cast<std::size_t>(i) * 4 + 2] = texel.b;
+            rawRgba[static_cast<std::size_t>(i) * 4 + 3] = texel.a;
         }
 
         format = GL_RGBA;
+        uploadPtr = rawRgba.data();
     }
 
     GLuint textureID = 0;
-
     glGenTextures(1, &textureID);
     glBindTexture(GL_TEXTURE_2D, textureID);
 
@@ -645,13 +686,13 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
     glTexImage2D(
         GL_TEXTURE_2D,
         0,
-        GL_RGBA,
+        chooseInternalFormat(format, srgb),
         width,
         height,
         0,
         format,
         GL_UNSIGNED_BYTE,
-        data
+        uploadPtr
     );
 
     glGenerateMipmap(GL_TEXTURE_2D);
@@ -664,24 +705,15 @@ GLuint Model::loadEmbeddedTexture(const aiTexture* texture)
 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_MIN_FILTER,
-        GL_LINEAR_MIPMAP_LINEAR
-    );
-    glTexParameteri(
-        GL_TEXTURE_2D,
-        GL_TEXTURE_MAG_FILTER,
-        GL_LINEAR
-    );
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    applyAnisotropicFiltering();
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     glBindTexture(GL_TEXTURE_2D, 0);
 
-    if (texture->mHeight == 0)
-        stbi_image_free(data);
-    else
-        delete[] data;
+    if (stbiData)
+        stbi_image_free(stbiData);
 
     std::cout << "Loaded embedded texture: "
               << width << "x" << height << '\n';

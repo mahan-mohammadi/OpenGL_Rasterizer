@@ -1,0 +1,1026 @@
+#include "world/WorldShowcase.hpp"
+
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <iostream>
+#include <random>
+
+namespace
+{
+    inline float hash2(int x, int y)
+    {
+        std::uint32_t h = static_cast<std::uint32_t>(x) * 374761393u +
+                          static_cast<std::uint32_t>(y) * 668265263u;
+        h = (h ^ (h >> 13u)) * 1274126177u;
+        return static_cast<float>(h ^ (h >> 16u)) / 4294967295.0f;
+    }
+
+    inline float smoothstepf(float edge0, float edge1, float x)
+    {
+        const float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    float valueNoise(float x, float y)
+    {
+        const int ix = static_cast<int>(std::floor(x));
+        const int iy = static_cast<int>(std::floor(y));
+        const float fx = x - static_cast<float>(ix);
+        const float fy = y - static_cast<float>(iy);
+        const float ux = fx * fx * (3.0f - 2.0f * fx);
+        const float uy = fy * fy * (3.0f - 2.0f * fy);
+
+        const float a = hash2(ix, iy);
+        const float b = hash2(ix + 1, iy);
+        const float c = hash2(ix, iy + 1);
+        const float d = hash2(ix + 1, iy + 1);
+        return (a + (b - a) * ux) + ((c - a) + (a - b - c + d) * ux) * uy;
+    }
+
+    float fbm(float x, float y, int octaves)
+    {
+        float val = 0.0f;
+        float amp = 0.5f;
+        float freq = 1.0f;
+        for (int i = 0; i < octaves; ++i)
+        {
+            val += amp * valueNoise(x * freq, y * freq);
+            const float nx = 0.8f * x - 0.6f * y;
+            const float ny = 0.6f * x + 0.8f * y;
+            x = nx;
+            y = ny;
+            freq *= 2.03f;
+            amp *= 0.5f;
+        }
+        return val;
+    }
+
+    float ridgedFbm(float x, float y, int octaves)
+    {
+        float sum = 0.0f;
+        float amp = 0.5f;
+        float weight = 1.0f;
+        float freq = 1.0f;
+        for (int i = 0; i < octaves; ++i)
+        {
+            float n = 1.0f - std::abs(valueNoise(x * freq, y * freq) * 2.0f - 1.0f);
+            n = n * n * weight;
+            weight = std::clamp(n * 1.9f, 0.0f, 1.0f);
+            sum += n * amp;
+            const float nx = 0.8f * x - 0.6f * y;
+            const float ny = 0.6f * x + 0.8f * y;
+            x = nx;
+            y = ny;
+            freq *= 2.12f;
+            amp *= 0.48f;
+        }
+        return sum;
+    }
+
+    struct VertexPNU
+    {
+        glm::vec3 pos;
+        glm::vec3 normal;
+        glm::vec2 uv;
+    };
+
+    struct InstanceMatColor
+    {
+        glm::mat4 model;
+        glm::vec4 colorMeta;
+    };
+
+    struct ParticleGPU
+    {
+        glm::vec4 posSize;
+        glm::vec4 colorLife;
+        glm::vec2 seedKind;
+    };
+
+    void uploadTexture2D(GLuint tex, int w, int h, GLenum internalFmt, GLenum fmt, const float* data)
+    {
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, w, h, 0, fmt, GL_FLOAT, data);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+}
+
+WorldShowcase::WorldShowcase(const std::string& assetDirectory)
+    : m_terrainShader(assetDirectory + "/shaders/terrain_clipmap.vert", assetDirectory + "/shaders/terrain_clipmap.frag"),
+      m_oceanShader(assetDirectory + "/shaders/ocean.vert", assetDirectory + "/shaders/ocean.frag"),
+      m_buildingShader(assetDirectory + "/shaders/building_interior.vert", assetDirectory + "/shaders/building_interior.frag"),
+      m_foliageShader(assetDirectory + "/shaders/foliage.vert", assetDirectory + "/shaders/foliage.frag"),
+      m_particleShader(assetDirectory + "/shaders/smoke_particle.vert", assetDirectory + "/shaders/smoke_particle.frag")
+{
+}
+
+void WorldShowcase::initialize()
+{
+    if (m_initialized) return;
+
+    generateRidgedTerrainAndErode();
+    buildClipmapRingMeshes();
+    buildOceanMesh();
+    buildCityMeshes();
+    buildFoliageMeshes();
+    buildParticleBuffers();
+
+    m_initialized = true;
+    std::cout << "[WorldShowcase] Initialized: "
+              << m_stats.heightmapSize << "x" << m_stats.heightmapSize << " eroded terrain ("
+              << m_stats.erosionDroplets << " droplets), "
+              << m_stats.clipmapLevels << " clipmap rings, "
+              << m_stats.cityBuildings << " city buildings, "
+              << m_stats.treeInstances << " trees, "
+              << m_stats.grassInstances << " grass tufts, "
+              << (m_stats.smokeParticles + m_stats.sparkParticles) << " particles\n";
+}
+
+float WorldShowcase::sampleTerrainHeight(float worldX, float worldZ) const
+{
+    if (m_heights.empty()) return 0.0f;
+    const float u = worldX / kTerrainWorldSize + 0.5f;
+    const float v = worldZ / kTerrainWorldSize + 0.5f;
+    if (u <= 0.0f || u >= 1.0f || v <= 0.0f || v >= 1.0f)
+        return -12.0f;
+    const float fx = u * static_cast<float>(kHeightRes - 1);
+    const float fz = v * static_cast<float>(kHeightRes - 1);
+    const int x0 = std::clamp(static_cast<int>(fx), 0, kHeightRes - 2);
+    const int z0 = std::clamp(static_cast<int>(fz), 0, kHeightRes - 2);
+    const float tx = fx - static_cast<float>(x0);
+    const float tz = fz - static_cast<float>(z0);
+    const float h00 = m_heights[z0 * kHeightRes + x0];
+    const float h10 = m_heights[z0 * kHeightRes + x0 + 1];
+    const float h01 = m_heights[(z0 + 1) * kHeightRes + x0];
+    const float h11 = m_heights[(z0 + 1) * kHeightRes + x0 + 1];
+    const float hx0 = h00 + (h10 - h00) * tx;
+    const float hx1 = h01 + (h11 - h01) * tx;
+    return (hx0 + (hx1 - hx0) * tz) * kHeightScale;
+}
+
+void WorldShowcase::generateRidgedTerrainAndErode()
+{
+    constexpr int N = kHeightRes;
+    m_heights.assign(N * N, 0.0f);
+    m_erosionFlow.assign(N * N * 2, 0.0f);
+
+    // 1. Ridged fractal mountain island with domain warp & coastal city plateau.
+    for (int z = 0; z < N; ++z)
+    {
+        for (int x = 0; x < N; ++x)
+        {
+            const float u = static_cast<float>(x) / static_cast<float>(N - 1);
+            const float v = static_cast<float>(z) / static_cast<float>(N - 1);
+            const float wx = (u - 0.5f) * kTerrainWorldSize;
+            const float wz = (v - 0.5f) * kTerrainWorldSize;
+
+            // Domain warp for organic ridges and valleys.
+            const float warpX = (fbm(wx * 0.015f + 3.1f, wz * 0.015f + 1.7f, 3) - 0.5f) * 28.0f;
+            const float warpZ = (fbm(wx * 0.015f + 7.3f, wz * 0.015f + 5.9f, 3) - 0.5f) * 28.0f;
+
+            const float base = fbm((wx + warpX) * 0.012f, (wz + warpZ) * 0.012f, 5);
+            const float ridge = ridgedFbm((wx + warpX * 0.5f) * 0.019f + 11.0f, (wz + warpZ * 0.5f) * 0.019f + 4.0f, 5);
+
+            // Shift main mountain peak toward north-east so coastal city & bay sit in foreground.
+            const float dxM = (wx - 22.0f) / 88.0f;
+            const float dzM = (wz + 26.0f) / 84.0f;
+            const float distM = std::sqrt(dxM * dxM + dzM * dzM);
+            const float islandMask = 1.0f - smoothstepf(0.45f, 1.18f, std::sqrt((wx * wx + wz * wz) / (108.0f * 108.0f)));
+            const float mountainMask = std::clamp(1.0f - smoothstepf(0.15f, 0.98f, distM), 0.0f, 1.0f);
+
+            float h = 0.04f + islandMask * (0.14f + base * 0.28f) + mountainMask * ridge * 0.88f;
+
+            // Flatten a reclaimed harbor plateau for the procedural city.
+            const float distCity = glm::length(glm::vec2(wx, wz) - m_cityCenter);
+            const float cityFlat = 1.0f - smoothstepf(m_cityRadius * 0.78f, m_cityRadius * 1.18f, distCity);
+            const float harborHeight = (m_waterLevel + 1.85f) / kHeightScale;
+            h = h + (harborHeight - h) * cityFlat * 0.96f;
+
+            // Carve a scenic bay on the south-west edge.
+            const float distBay = glm::length(glm::vec2(wx - 42.0f, wz - 58.0f));
+            const float bayCut = 1.0f - smoothstepf(14.0f, 54.0f, distBay);
+            h -= bayCut * 0.24f;
+
+            m_heights[z * N + x] = std::clamp(h, 0.0f, 1.0f);
+        }
+    }
+
+    // 2. Particle-based Hydraulic Erosion simulation (Beyer / Lague style).
+    constexpr int numDroplets = 55000;
+    constexpr int maxLifetime = 36;
+    constexpr float inertia = 0.06f;
+    constexpr float sedimentCapacityFactor = 4.0f;
+    constexpr float minSedimentCapacity = 0.008f;
+    constexpr float erodeSpeed = 0.30f;
+    constexpr float depositSpeed = 0.28f;
+    constexpr float evaporateSpeed = 0.015f;
+    constexpr float gravity = 4.0f;
+
+    std::mt19937 rng(1337u);
+    std::uniform_real_distribution<float> distPos(2.0f, static_cast<float>(N - 3));
+
+    for (int i = 0; i < numDroplets; ++i)
+    {
+        float px = distPos(rng);
+        float py = distPos(rng);
+        float dirX = 0.0f, dirY = 0.0f;
+        float speed = 1.0f;
+        float water = 1.0f;
+        float sediment = 0.0f;
+
+        for (int step = 0; step < maxLifetime; ++step)
+        {
+            const int nodeX = static_cast<int>(px);
+            const int nodeY = static_cast<int>(py);
+            if (nodeX < 1 || nodeX >= N - 2 || nodeY < 1 || nodeY >= N - 2) break;
+
+            // Skip eroding the flat city harbor plateau.
+            const float wx = (px / static_cast<float>(N - 1) - 0.5f) * kTerrainWorldSize;
+            const float wz = (py / static_cast<float>(N - 1) - 0.5f) * kTerrainWorldSize;
+            if (glm::length(glm::vec2(wx, wz) - m_cityCenter) < m_cityRadius * 0.92f) break;
+
+            const float cellX = px - static_cast<float>(nodeX);
+            const float cellY = py - static_cast<float>(nodeY);
+
+            const int idx00 = nodeY * N + nodeX;
+            const float h00 = m_heights[idx00];
+            const float h10 = m_heights[idx00 + 1];
+            const float h01 = m_heights[idx00 + N];
+            const float h11 = m_heights[idx00 + N + 1];
+
+            const float gradX = (h10 - h00) * (1.0f - cellY) + (h11 - h01) * cellY;
+            const float gradY = (h01 - h00) * (1.0f - cellX) + (h11 - h10) * cellX;
+            const float oldH = (h00 + (h10 - h00) * cellX) * (1.0f - cellY) +
+                               (h01 + (h11 - h01) * cellX) * cellY;
+
+            dirX = dirX * inertia - gradX * (1.0f - inertia);
+            dirY = dirY * inertia - gradY * (1.0f - inertia);
+            const float len = std::sqrt(dirX * dirX + dirY * dirY);
+            if (len < 1e-6f) break;
+            dirX /= len;
+            dirY /= len;
+
+            px += dirX;
+            py += dirY;
+            if (px < 1.0f || px >= static_cast<float>(N - 2) || py < 1.0f || py >= static_cast<float>(N - 2))
+                break;
+
+            const int nx = static_cast<int>(px);
+            const int ny = static_cast<int>(py);
+            const float fx = px - static_cast<float>(nx);
+            const float fy = py - static_cast<float>(ny);
+            const int nidx = ny * N + nx;
+            const float newH = (m_heights[nidx] + (m_heights[nidx + 1] - m_heights[nidx]) * fx) * (1.0f - fy) +
+                               (m_heights[nidx + N] + (m_heights[nidx + N + 1] - m_heights[nidx + N]) * fx) * fy;
+
+            const float deltaH = newH - oldH;
+            const float capacity = std::max(-deltaH * speed * water * sedimentCapacityFactor, minSedimentCapacity);
+
+            if (sediment > capacity || deltaH > 0.0f)
+            {
+                const float depositAmt = (deltaH > 0.0f)
+                    ? std::min(deltaH, sediment)
+                    : (sediment - capacity) * depositSpeed;
+                sediment -= depositAmt;
+                m_heights[idx00] += depositAmt * (1.0f - cellX) * (1.0f - cellY);
+                m_heights[idx00 + 1] += depositAmt * cellX * (1.0f - cellY);
+                m_heights[idx00 + N] += depositAmt * (1.0f - cellX) * cellY;
+                m_heights[idx00 + N + 1] += depositAmt * cellX * cellY;
+                m_erosionFlow[idx00 * 2 + 1] += depositAmt * 24.0f;
+            }
+            else
+            {
+                const float erodeAmt = std::min((capacity - sediment) * erodeSpeed, -deltaH);
+                // Smooth 3x3 weighted erosion brush.
+                float totalW = 0.0f;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx)
+                        totalW += std::max(0.0f, 1.5f - std::sqrt(static_cast<float>(dx * dx + dy * dy)));
+                for (int dy = -1; dy <= 1; ++dy)
+                {
+                    for (int dx = -1; dx <= 1; ++dx)
+                    {
+                        const float w = std::max(0.0f, 1.5f - std::sqrt(static_cast<float>(dx * dx + dy * dy))) / totalW;
+                        const int ex = std::clamp(nodeX + dx, 0, N - 1);
+                        const int ey = std::clamp(nodeY + dy, 0, N - 1);
+                        const int eidx = ey * N + ex;
+                        const float take = std::min(erodeAmt * w, m_heights[eidx]);
+                        m_heights[eidx] -= take;
+                        sediment += take;
+                        m_erosionFlow[eidx * 2 + 0] += take * 22.0f;
+                    }
+                }
+            }
+
+            speed = std::sqrt(std::max(0.01f, speed * speed + deltaH * gravity));
+            water *= (1.0f - evaporateSpeed);
+        }
+    }
+
+    // Clamp erosion map to [0..1]
+    for (float& e : m_erosionFlow) e = std::clamp(e, 0.0f, 1.0f);
+
+    glGenTextures(1, m_heightTex.ptr());
+    uploadTexture2D(m_heightTex.get(), N, N, GL_R32F, GL_RED, m_heights.data());
+
+    glGenTextures(1, m_erosionTex.ptr());
+    uploadTexture2D(m_erosionTex.get(), N, N, GL_RG32F, GL_RG, m_erosionFlow.data());
+
+    m_stats.heightmapSize = N;
+    m_stats.erosionDroplets = numDroplets;
+}
+
+void WorldShowcase::buildClipmapRingMeshes()
+{
+    struct ClipVert { glm::vec3 pos; glm::vec2 morph; };
+    auto buildPatch = [](bool hollow, int halfN, GLuint& vao, GLuint& vbo, GLuint& ebo, GLsizei& idxCount)
+    {
+        std::vector<ClipVert> verts;
+        std::vector<unsigned int> indices;
+        const int innerHalf = halfN / 2;
+        const int grid = halfN * 2 + 1;
+        verts.reserve(grid * grid);
+
+        for (int z = -halfN; z <= halfN; ++z)
+        {
+            for (int x = -halfN; x <= halfN; ++x)
+            {
+                const float mx = (std::abs(x) == halfN) ? 1.0f : 0.0f;
+                const float mz = (std::abs(z) == halfN) ? 1.0f : 0.0f;
+                verts.push_back({glm::vec3(static_cast<float>(x) * kGridStep, 0.0f, static_cast<float>(z) * kGridStep),
+                                 glm::vec2(mx, mz)});
+            }
+        }
+
+        for (int z = 0; z < halfN * 2; ++z)
+        {
+            for (int x = 0; x < halfN * 2; ++x)
+            {
+                const int cx = x - halfN;
+                const int cz = z - halfN;
+                if (hollow && cx >= -innerHalf && cx < innerHalf && cz >= -innerHalf && cz < innerHalf)
+                    continue;
+                const unsigned int i0 = static_cast<unsigned int>(z * grid + x);
+                const unsigned int i1 = i0 + 1;
+                const unsigned int i2 = i0 + static_cast<unsigned int>(grid);
+                const unsigned int i3 = i2 + 1;
+                indices.push_back(i0);
+                indices.push_back(i2);
+                indices.push_back(i1);
+                indices.push_back(i1);
+                indices.push_back(i2);
+                indices.push_back(i3);
+            }
+        }
+
+        glGenVertexArrays(1, &vao);
+        glGenBuffers(1, &vbo);
+        glGenBuffers(1, &ebo);
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(ClipVert), verts.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int), indices.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ClipVert), reinterpret_cast<void*>(0));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(ClipVert), reinterpret_cast<void*>(offsetof(ClipVert, morph)));
+        glBindVertexArray(0);
+        idxCount = static_cast<GLsizei>(indices.size());
+    };
+
+    buildPatch(false, kClipRingHalf, m_clipCenterVao, m_clipCenterVbo, m_clipCenterEbo, m_clipCenterIndices);
+    buildPatch(true, kClipRingHalf, m_clipRingVao, m_clipRingVbo, m_clipRingEbo, m_clipRingIndices);
+    m_stats.clipmapLevels = kClipmapLevels;
+}
+
+void WorldShowcase::buildOceanMesh()
+{
+    constexpr int half = 64;
+    constexpr int grid = half * 2 + 1;
+    std::vector<glm::vec3> verts;
+    std::vector<unsigned int> indices;
+    verts.reserve(grid * grid);
+    for (int z = -half; z <= half; ++z)
+        for (int x = -half; x <= half; ++x)
+            verts.emplace_back(static_cast<float>(x), 0.0f, static_cast<float>(z));
+    for (int z = 0; z < half * 2; ++z)
+    {
+        for (int x = 0; x < half * 2; ++x)
+        {
+            const unsigned int i0 = static_cast<unsigned int>(z * grid + x);
+            const unsigned int i1 = i0 + 1;
+            const unsigned int i2 = i0 + static_cast<unsigned int>(grid);
+            const unsigned int i3 = i2 + 1;
+            indices.push_back(i0); indices.push_back(i2); indices.push_back(i1);
+            indices.push_back(i1); indices.push_back(i2); indices.push_back(i3);
+        }
+    }
+
+    glGenVertexArrays(1, &m_oceanVao);
+    glGenBuffers(1, &m_oceanVbo);
+    glGenBuffers(1, &m_oceanEbo);
+    glBindVertexArray(m_oceanVao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_oceanVbo);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(glm::vec3), verts.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_oceanEbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int), indices.data(), GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), nullptr);
+    glBindVertexArray(0);
+    m_oceanIndices = static_cast<GLsizei>(indices.size());
+}
+
+void WorldShowcase::buildCityMeshes()
+{
+    // Unit cube centered at origin with crisp face normals.
+    const std::vector<VertexPNU> verts = {
+        // +Z
+        {{-0.5f,-0.5f, 0.5f}, {0,0,1}, {0,0}}, {{ 0.5f,-0.5f, 0.5f}, {0,0,1}, {1,0}},
+        {{ 0.5f, 0.5f, 0.5f}, {0,0,1}, {1,1}}, {{-0.5f, 0.5f, 0.5f}, {0,0,1}, {0,1}},
+        // -Z
+        {{ 0.5f,-0.5f,-0.5f}, {0,0,-1}, {0,0}}, {{-0.5f,-0.5f,-0.5f}, {0,0,-1}, {1,0}},
+        {{-0.5f, 0.5f,-0.5f}, {0,0,-1}, {1,1}}, {{ 0.5f, 0.5f,-0.5f}, {0,0,-1}, {0,1}},
+        // +X
+        {{ 0.5f,-0.5f, 0.5f}, {1,0,0}, {0,0}}, {{ 0.5f,-0.5f,-0.5f}, {1,0,0}, {1,0}},
+        {{ 0.5f, 0.5f,-0.5f}, {1,0,0}, {1,1}}, {{ 0.5f, 0.5f, 0.5f}, {1,0,0}, {0,1}},
+        // -X
+        {{-0.5f,-0.5f,-0.5f}, {-1,0,0}, {0,0}}, {{-0.5f,-0.5f, 0.5f}, {-1,0,0}, {1,0}},
+        {{-0.5f, 0.5f, 0.5f}, {-1,0,0}, {1,1}}, {{-0.5f, 0.5f,-0.5f}, {-1,0,0}, {0,1}},
+        // +Y
+        {{-0.5f, 0.5f, 0.5f}, {0,1,0}, {0,0}}, {{ 0.5f, 0.5f, 0.5f}, {0,1,0}, {1,0}},
+        {{ 0.5f, 0.5f,-0.5f}, {0,1,0}, {1,1}}, {{-0.5f, 0.5f,-0.5f}, {0,1,0}, {0,1}},
+        // -Y
+        {{-0.5f,-0.5f,-0.5f}, {0,-1,0}, {0,0}}, {{ 0.5f,-0.5f,-0.5f}, {0,-1,0}, {1,0}},
+        {{ 0.5f,-0.5f, 0.5f}, {0,-1,0}, {1,1}}, {{-0.5f,-0.5f, 0.5f}, {0,-1,0}, {0,1}},
+    };
+    std::vector<unsigned int> indices;
+    for (unsigned int f = 0; f < 6; ++f)
+    {
+        const unsigned int b = f * 4;
+        indices.insert(indices.end(), {b, b + 1, b + 2, b, b + 2, b + 3});
+    }
+
+    // Procedural city layout on coastal harbor plateau.
+    std::mt19937 rng(2026u);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    std::vector<InstanceMatColor> instances;
+    m_smokeEmitters.clear();
+
+    const std::array<glm::vec3, 5> palettes = {
+        glm::vec3(0.46f, 0.49f, 0.54f),
+        glm::vec3(0.58f, 0.54f, 0.49f),
+        glm::vec3(0.32f, 0.36f, 0.42f),
+        glm::vec3(0.64f, 0.58f, 0.50f),
+        glm::vec3(0.40f, 0.42f, 0.46f)
+    };
+
+    for (int gz = -3; gz <= 3; ++gz)
+    {
+        for (int gx = -3; gx <= 3; ++gx)
+        {
+            if (gx == 0 && gz == 0) continue; // central plaza
+            const float bx = m_cityCenter.x + static_cast<float>(gx) * 8.6f + (u01(rng) - 0.5f) * 1.4f;
+            const float bz = m_cityCenter.y + static_cast<float>(gz) * 8.6f + (u01(rng) - 0.5f) * 1.4f;
+            const float dist = glm::length(glm::vec2(bx, bz) - m_cityCenter);
+            if (dist > m_cityRadius * 0.85f) continue;
+
+            const float groundY = sampleTerrainHeight(bx, bz);
+            if (groundY < m_waterLevel + 0.6f) continue;
+
+            const float w = 4.6f + u01(rng) * 3.0f;
+            const float d = 4.6f + u01(rng) * 3.0f;
+            const float coreBoost = 1.0f - std::clamp(dist / (m_cityRadius * 0.9f), 0.0f, 1.0f);
+            const float h = 8.0f + u01(rng) * 16.0f + coreBoost * 24.0f;
+
+            const glm::vec3 tint = palettes[static_cast<std::size_t>(rng() % palettes.size())];
+            const float seed = u01(rng) * 100.0f;
+
+            glm::mat4 m(1.0f);
+            m = glm::translate(m, glm::vec3(bx, groundY + h * 0.5f - 0.5f, bz));
+            m = glm::scale(m, glm::vec3(w, h, d));
+            instances.push_back({m, glm::vec4(tint, seed)});
+
+            // Stepped rooftop penthouse on taller buildings.
+            if (h > 18.0f && u01(rng) > 0.35f)
+            {
+                const float ph = 3.0f + u01(rng) * 6.0f;
+                glm::mat4 pm(1.0f);
+                pm = glm::translate(pm, glm::vec3(bx, groundY + h + ph * 0.5f - 0.5f, bz));
+                pm = glm::scale(pm, glm::vec3(w * 0.58f, ph, d * 0.58f));
+                instances.push_back({pm, glm::vec4(tint * 0.88f, seed + 7.1f)});
+            }
+
+            if (m_smokeEmitters.size() < 5 && h > 14.0f && h < 32.0f && u01(rng) > 0.40f)
+                m_smokeEmitters.emplace_back(bx, groundY + h + 0.5f, bz);
+        }
+    }
+
+    if (m_smokeEmitters.empty())
+        m_smokeEmitters.emplace_back(m_cityCenter.x, m_waterLevel + 18.0f, m_cityCenter.y);
+
+    glGenVertexArrays(1, &m_cityVao);
+    glGenBuffers(1, &m_cityVbo);
+    glGenBuffers(1, &m_cityEbo);
+    glGenBuffers(1, &m_cityInstVbo);
+
+    glBindVertexArray(m_cityVao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_cityVbo);
+    glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(VertexPNU), verts.data(), GL_STATIC_DRAW);
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, m_cityEbo);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int), indices.data(), GL_STATIC_DRAW);
+
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(0));
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(offsetof(VertexPNU, normal)));
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(offsetof(VertexPNU, uv)));
+
+    glBindBuffer(GL_ARRAY_BUFFER, m_cityInstVbo);
+    glBufferData(GL_ARRAY_BUFFER, instances.size() * sizeof(InstanceMatColor), instances.data(), GL_STATIC_DRAW);
+    for (int i = 0; i < 4; ++i)
+    {
+        glEnableVertexAttribArray(5 + i);
+        glVertexAttribPointer(5 + i, 4, GL_FLOAT, GL_FALSE, sizeof(InstanceMatColor),
+                              reinterpret_cast<void*>(sizeof(glm::vec4) * i));
+        glVertexAttribDivisor(5 + i, 1);
+    }
+    glEnableVertexAttribArray(9);
+    glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, sizeof(InstanceMatColor),
+                          reinterpret_cast<void*>(offsetof(InstanceMatColor, colorMeta)));
+    glVertexAttribDivisor(9, 1);
+    glBindVertexArray(0);
+
+    m_cityIndices = static_cast<GLsizei>(indices.size());
+    m_cityCount = static_cast<GLsizei>(instances.size());
+    m_stats.cityBuildings = instances.size();
+}
+
+void WorldShowcase::buildFoliageMeshes()
+{
+    // Build stylized multi-tier pine tree mesh.
+    std::vector<VertexPNU> treeVerts;
+    std::vector<unsigned int> treeIdx;
+    auto addCone = [&](float yBase, float height, float radius, int segs)
+    {
+        const unsigned int baseIdx = static_cast<unsigned int>(treeVerts.size());
+        treeVerts.push_back({{0.0f, yBase + height, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.5f, 1.0f}});
+        for (int i = 0; i <= segs; ++i)
+        {
+            const float a = static_cast<float>(i) / static_cast<float>(segs) * 6.2831853f;
+            const float ca = std::cos(a), sa = std::sin(a);
+            const glm::vec3 n = glm::normalize(glm::vec3(ca * height, radius, sa * height));
+            treeVerts.push_back({{ca * radius, yBase, sa * radius}, n, {static_cast<float>(i) / segs, 0.0f}});
+        }
+        for (int i = 0; i < segs; ++i)
+        {
+            treeIdx.push_back(baseIdx);
+            treeIdx.push_back(baseIdx + 1 + i + 1);
+            treeIdx.push_back(baseIdx + 1 + i);
+        }
+    };
+    addCone(0.18f, 0.42f, 0.34f, 6);
+    addCone(0.42f, 0.38f, 0.26f, 6);
+    addCone(0.64f, 0.36f, 0.17f, 6);
+
+    // Build grass tuft mesh (3 crossed tapered blades).
+    std::vector<VertexPNU> grassVerts;
+    std::vector<unsigned int> grassIdx;
+    for (int b = 0; b < 3; ++b)
+    {
+        const float a = static_cast<float>(b) * 1.0472f;
+        const float ca = std::cos(a), sa = std::sin(a);
+        const glm::vec3 n(-sa, 0.35f, ca);
+        const unsigned int base = static_cast<unsigned int>(grassVerts.size());
+        grassVerts.push_back({{-ca * 0.18f, 0.0f, -sa * 0.18f}, glm::normalize(n), {0, 0}});
+        grassVerts.push_back({{ ca * 0.18f, 0.0f,  sa * 0.18f}, glm::normalize(n), {1, 0}});
+        grassVerts.push_back({{ 0.0f,        1.0f,  0.0f},       {0, 1, 0},          {0.5f, 1}});
+        grassIdx.insert(grassIdx.end(), {base, base + 1, base + 2});
+    }
+
+    std::mt19937 rng(9001u);
+    std::uniform_real_distribution<float> uRange(-kTerrainWorldSize * 0.45f, kTerrainWorldSize * 0.45f);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+
+    std::vector<InstanceMatColor> trees;
+    std::vector<InstanceMatColor> grasses;
+    trees.reserve(900);
+    grasses.reserve(2400);
+
+    for (int i = 0; i < 4500 && trees.size() < 900; ++i)
+    {
+        const float wx = uRange(rng);
+        const float wz = uRange(rng);
+        if (glm::length(glm::vec2(wx, wz) - m_cityCenter) < m_cityRadius * 1.05f) continue;
+
+        const float h = sampleTerrainHeight(wx, wz);
+        if (h < m_waterLevel + 1.4f || h > m_waterLevel + 24.0f) continue;
+
+        const float hx = sampleTerrainHeight(wx + 0.8f, wz) - sampleTerrainHeight(wx - 0.8f, wz);
+        const float hz = sampleTerrainHeight(wx, wz + 0.8f) - sampleTerrainHeight(wx, wz - 0.8f);
+        const float slope = std::sqrt(hx * hx + hz * hz) / 1.6f;
+        if (slope > 0.65f) continue;
+
+        const float s = 2.4f + u01(rng) * 3.8f;
+        glm::mat4 m(1.0f);
+        m = glm::translate(m, glm::vec3(wx, h - 0.2f, wz));
+        m = glm::rotate(m, u01(rng) * 6.283185f, glm::vec3(0, 1, 0));
+        m = glm::scale(m, glm::vec3(s * 0.85f, s, s * 0.85f));
+        const glm::vec3 col = glm::mix(glm::vec3(0.06f, 0.20f, 0.08f), glm::vec3(0.16f, 0.30f, 0.11f), u01(rng));
+        trees.push_back({m, glm::vec4(col, u01(rng))});
+    }
+
+    for (int i = 0; i < 9000 && grasses.size() < 2400; ++i)
+    {
+        const float wx = uRange(rng);
+        const float wz = uRange(rng);
+        if (glm::length(glm::vec2(wx, wz) - m_cityCenter) < m_cityRadius * 1.02f) continue;
+
+        const float h = sampleTerrainHeight(wx, wz);
+        if (h < m_waterLevel + 0.8f || h > m_waterLevel + 18.0f) continue;
+
+        const float s = 0.7f + u01(rng) * 1.1f;
+        glm::mat4 m(1.0f);
+        m = glm::translate(m, glm::vec3(wx, h - 0.04f, wz));
+        m = glm::rotate(m, u01(rng) * 6.283185f, glm::vec3(0, 1, 0));
+        m = glm::scale(m, glm::vec3(s * 1.2f, s, s * 1.2f));
+        const glm::vec3 col = glm::mix(glm::vec3(0.14f, 0.31f, 0.09f), glm::vec3(0.32f, 0.44f, 0.14f), u01(rng));
+        grasses.push_back({m, glm::vec4(col, u01(rng))});
+    }
+
+    auto uploadInstanced = [](const std::vector<VertexPNU>& v, const std::vector<unsigned int>& idx,
+                              const std::vector<InstanceMatColor>& inst,
+                              GLuint& vao, GLuint& vbo, GLuint& ebo, GLuint& instVbo,
+                              GLsizei& outIdx, GLsizei& outCount)
+    {
+        glGenVertexArrays(1, &vao);
+        glGenBuffers(1, &vbo);
+        glGenBuffers(1, &ebo);
+        glGenBuffers(1, &instVbo);
+        glBindVertexArray(vao);
+        glBindBuffer(GL_ARRAY_BUFFER, vbo);
+        glBufferData(GL_ARRAY_BUFFER, v.size() * sizeof(VertexPNU), v.data(), GL_STATIC_DRAW);
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, ebo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, idx.size() * sizeof(unsigned int), idx.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(0));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(offsetof(VertexPNU, normal)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(VertexPNU), reinterpret_cast<void*>(offsetof(VertexPNU, uv)));
+        glBindBuffer(GL_ARRAY_BUFFER, instVbo);
+        glBufferData(GL_ARRAY_BUFFER, inst.size() * sizeof(InstanceMatColor), inst.data(), GL_STATIC_DRAW);
+        for (int i = 0; i < 4; ++i)
+        {
+            glEnableVertexAttribArray(5 + i);
+            glVertexAttribPointer(5 + i, 4, GL_FLOAT, GL_FALSE, sizeof(InstanceMatColor),
+                                  reinterpret_cast<void*>(sizeof(glm::vec4) * i));
+            glVertexAttribDivisor(5 + i, 1);
+        }
+        glEnableVertexAttribArray(9);
+        glVertexAttribPointer(9, 4, GL_FLOAT, GL_FALSE, sizeof(InstanceMatColor),
+                              reinterpret_cast<void*>(offsetof(InstanceMatColor, colorMeta)));
+        glVertexAttribDivisor(9, 1);
+        glBindVertexArray(0);
+        outIdx = static_cast<GLsizei>(idx.size());
+        outCount = static_cast<GLsizei>(inst.size());
+    };
+
+    uploadInstanced(treeVerts, treeIdx, trees, m_treeVao, m_treeVbo, m_treeEbo, m_treeInstVbo, m_treeIndices, m_treeCount);
+    uploadInstanced(grassVerts, grassIdx, grasses, m_grassVao, m_grassVbo, m_grassEbo, m_grassInstVbo, m_grassIndices, m_grassCount);
+    m_stats.treeInstances = trees.size();
+    m_stats.grassInstances = grasses.size();
+}
+
+void WorldShowcase::resetParticle(Particle& p, bool randomAge)
+{
+    static std::mt19937 rng(4242u);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+
+    if (p.kind < 0.5f)
+    {
+        // Volumetric smoke puff rising from city rooftop emitters.
+        const glm::vec3 base = m_smokeEmitters[static_cast<std::size_t>(p.emitter) % m_smokeEmitters.size()];
+        p.maxLife = 7.0f + u01(rng) * 4.5f;
+        p.life = randomAge ? u01(rng) * p.maxLife : 0.0f;
+        p.pos = base + glm::vec3((u01(rng) - 0.5f) * 1.2f, p.life * 2.2f, (u01(rng) - 0.5f) * 1.2f);
+        p.vel = glm::vec3(1.1f + (u01(rng) - 0.5f) * 0.7f, 2.0f + u01(rng) * 1.2f, 0.6f + (u01(rng) - 0.5f) * 0.6f);
+        p.size = 2.6f + p.life * 0.85f;
+        const float tone = 0.68f + u01(rng) * 0.18f;
+        p.color = glm::vec3(tone, tone * 0.99f, tone * 1.03f);
+        p.seed = u01(rng) * 50.0f;
+    }
+    else
+    {
+        // Glowing ambient sunlit dust motes / sparks / sea spray.
+        p.maxLife = 5.0f + u01(rng) * 5.0f;
+        p.life = randomAge ? u01(rng) * p.maxLife : 0.0f;
+        p.pos = glm::vec3((u01(rng) - 0.5f) * 120.0f, m_waterLevel + 1.5f + u01(rng) * 28.0f, (u01(rng) - 0.5f) * 120.0f);
+        p.vel = glm::vec3((u01(rng) - 0.5f) * 1.6f, 0.35f + u01(rng) * 0.55f, (u01(rng) - 0.5f) * 1.6f);
+        p.size = 0.35f + u01(rng) * 0.45f;
+        p.color = (u01(rng) > 0.35f) ? glm::vec3(1.0f, 0.86f, 0.55f) : glm::vec3(0.65f, 0.88f, 1.0f);
+        p.seed = u01(rng) * 50.0f;
+    }
+}
+
+void WorldShowcase::buildParticleBuffers()
+{
+    constexpr int numSmoke = 120;
+    constexpr int numSparks = 220;
+    m_particles.resize(numSmoke + numSparks);
+
+    for (int i = 0; i < numSmoke; ++i)
+    {
+        m_particles[i].kind = 0.0f;
+        m_particles[i].emitter = i % static_cast<int>(std::max<std::size_t>(1, m_smokeEmitters.size()));
+        resetParticle(m_particles[i], true);
+    }
+    for (int i = 0; i < numSparks; ++i)
+    {
+        m_particles[numSmoke + i].kind = 1.0f;
+        resetParticle(m_particles[numSmoke + i], true);
+    }
+
+    const float quad[12] = {
+        -0.5f, -0.5f,  0.5f, -0.5f,  0.5f,  0.5f,
+        -0.5f, -0.5f,  0.5f,  0.5f, -0.5f,  0.5f
+    };
+
+    glGenVertexArrays(1, &m_partVao);
+    glGenBuffers(1, &m_partQuadVbo);
+    glGenBuffers(1, &m_partInstVbo);
+
+    glBindVertexArray(m_partVao);
+    glBindBuffer(GL_ARRAY_BUFFER, m_partQuadVbo);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quad), quad, GL_STATIC_DRAW);
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), nullptr);
+
+    glBindBuffer(GL_ARRAY_BUFFER, m_partInstVbo);
+    glBufferData(GL_ARRAY_BUFFER, m_particles.size() * sizeof(ParticleGPU), nullptr, GL_DYNAMIC_DRAW);
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(ParticleGPU), reinterpret_cast<void*>(offsetof(ParticleGPU, posSize)));
+    glVertexAttribDivisor(1, 1);
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(ParticleGPU), reinterpret_cast<void*>(offsetof(ParticleGPU, colorLife)));
+    glVertexAttribDivisor(2, 1);
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(ParticleGPU), reinterpret_cast<void*>(offsetof(ParticleGPU, seedKind)));
+    glVertexAttribDivisor(3, 1);
+    glBindVertexArray(0);
+
+    m_partCount = static_cast<GLsizei>(m_particles.size());
+    m_stats.smokeParticles = numSmoke;
+    m_stats.sparkParticles = numSparks;
+}
+
+void WorldShowcase::update(float dt)
+{
+    if (!m_initialized) return;
+    dt = std::clamp(dt, 0.0f, 0.05f);
+    m_time += dt;
+
+    for (Particle& p : m_particles)
+    {
+        p.life += dt;
+        if (p.life >= p.maxLife)
+        {
+            resetParticle(p, false);
+            continue;
+        }
+        p.pos += p.vel * dt;
+        if (p.kind < 0.5f)
+        {
+            p.size += dt * 0.95f;
+            p.pos.x += std::sin(m_time * 0.8f + p.seed) * dt * 0.65f;
+        }
+        else
+        {
+            p.pos.y += std::sin(m_time * 1.7f + p.seed) * dt * 0.4f;
+        }
+    }
+}
+
+void WorldShowcase::render(
+    const Camera& camera,
+    const glm::mat4& view,
+    const glm::mat4& projection,
+    const glm::vec3& sunDirection,
+    const glm::vec3& sunColor,
+    float sunIntensity,
+    const RenderConfig& config,
+    GLuint shadowMapTex,
+    const std::array<glm::mat4, 3>& cascadeMatrices,
+    const std::array<float, 3>& cascadeSplits
+)
+{
+    if (!m_initialized) return;
+
+    const glm::vec3 camPos = camera.getPosition();
+    const glm::vec2 camXZ(camPos.x, camPos.z);
+
+    // 1. Geometry Clipmap Eroded Terrain with Texture Splatting & Aerial Perspective
+    if (m_terrainShader.isValid())
+    {
+        glEnable(GL_DEPTH_TEST);
+        glEnable(GL_CULL_FACE);
+        glCullFace(GL_BACK);
+        m_terrainShader.use();
+        m_terrainShader.setMat4("uView", view);
+        m_terrainShader.setMat4("uProjection", projection);
+        m_terrainShader.setVec2("uCamPosXZ", camXZ);
+        m_terrainShader.setFloat("uGridStep", kGridStep);
+        m_terrainShader.setFloat("uTerrainWorldSize", kTerrainWorldSize);
+        m_terrainShader.setFloat("uHeightScale", kHeightScale);
+        m_terrainShader.setFloat("uWaterLevel", m_waterLevel);
+        m_terrainShader.setVec3("uCameraPos", camPos);
+        m_terrainShader.setVec3("uSunDirection", sunDirection);
+        m_terrainShader.setVec3("uSunColor", sunColor);
+        m_terrainShader.setFloat("uSunIntensity", sunIntensity);
+        m_terrainShader.setFloat("uBloomThreshold", config.bloomThreshold);
+        m_terrainShader.setFloat("uRayleighScale", config.rayleighScale);
+        m_terrainShader.setFloat("uMieScale", config.mieScale);
+        m_terrainShader.setFloat("uAerialPerspective", config.aerialPerspective);
+        m_terrainShader.setInt("uEnableAtmosphere", config.enableAtmosphere ? 1 : 0);
+        m_terrainShader.setInt("uShowClipmapLOD", showClipmapLOD ? 1 : 0);
+
+        for (int i = 0; i < 3; ++i)
+        {
+            m_terrainShader.setMat4("uCascadeLightSpaces[" + std::to_string(i) + "]", cascadeMatrices[i]);
+            m_terrainShader.setFloat("uCascadeSplits[" + std::to_string(i) + "]", cascadeSplits[i]);
+        }
+
+        m_terrainShader.setInt("uHeightMap", 0);
+        m_terrainShader.setInt("uErosionMap", 1);
+        m_terrainShader.setInt("uShadowMap", 2);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, m_heightTex.get());
+        glActiveTexture(GL_TEXTURE1);
+        glBindTexture(GL_TEXTURE_2D, m_erosionTex.get());
+        glActiveTexture(GL_TEXTURE2);
+        glBindTexture(GL_TEXTURE_2D_ARRAY, shadowMapTex);
+
+        for (int level = 0; level < kClipmapLevels; ++level)
+        {
+            const float scale = static_cast<float>(1 << level);
+            m_terrainShader.setFloat("uScale", scale);
+            m_terrainShader.setInt("uClipLevel", level);
+            if (level == 0)
+            {
+                glBindVertexArray(m_clipCenterVao);
+                glDrawElements(GL_TRIANGLES, m_clipCenterIndices, GL_UNSIGNED_INT, nullptr);
+            }
+            else
+            {
+                glBindVertexArray(m_clipRingVao);
+                glDrawElements(GL_TRIANGLES, m_clipRingIndices, GL_UNSIGNED_INT, nullptr);
+            }
+        }
+        glBindVertexArray(0);
+    }
+
+    // 2. Procedural City with Interior Mapping
+    if (m_buildingShader.isValid() && m_cityCount > 0)
+    {
+        m_buildingShader.use();
+        m_buildingShader.setMat4("uView", view);
+        m_buildingShader.setMat4("uProjection", projection);
+        m_buildingShader.setVec3("uCameraPos", camPos);
+        m_buildingShader.setVec3("uSunDirection", sunDirection);
+        m_buildingShader.setVec3("uSunColor", sunColor);
+        m_buildingShader.setFloat("uSunIntensity", sunIntensity);
+        m_buildingShader.setFloat("uBloomThreshold", config.bloomThreshold);
+        m_buildingShader.setFloat("uRayleighScale", config.rayleighScale);
+        m_buildingShader.setFloat("uMieScale", config.mieScale);
+        m_buildingShader.setFloat("uAerialPerspective", config.aerialPerspective);
+        m_buildingShader.setInt("uEnableAtmosphere", config.enableAtmosphere ? 1 : 0);
+
+        glBindVertexArray(m_cityVao);
+        glDrawElementsInstanced(GL_TRIANGLES, m_cityIndices, GL_UNSIGNED_INT, nullptr, m_cityCount);
+        glBindVertexArray(0);
+    }
+
+    // 3. Procedural Foliage (instanced trees + wind-swayed grass with SSS)
+    if (m_foliageShader.isValid())
+    {
+        glDisable(GL_CULL_FACE);
+        m_foliageShader.use();
+        m_foliageShader.setMat4("uView", view);
+        m_foliageShader.setMat4("uProjection", projection);
+        m_foliageShader.setFloat("uTime", m_time);
+        m_foliageShader.setFloat("uWindStrength", 1.0f);
+        m_foliageShader.setVec3("uCameraPos", camPos);
+        m_foliageShader.setVec3("uSunDirection", sunDirection);
+        m_foliageShader.setVec3("uSunColor", sunColor);
+        m_foliageShader.setFloat("uSunIntensity", sunIntensity);
+        m_foliageShader.setFloat("uBloomThreshold", config.bloomThreshold);
+        m_foliageShader.setFloat("uRayleighScale", config.rayleighScale);
+        m_foliageShader.setFloat("uMieScale", config.mieScale);
+        m_foliageShader.setFloat("uAerialPerspective", config.aerialPerspective);
+        m_foliageShader.setInt("uEnableAtmosphere", config.enableAtmosphere ? 1 : 0);
+
+        if (m_treeCount > 0)
+        {
+            glBindVertexArray(m_treeVao);
+            glDrawElementsInstanced(GL_TRIANGLES, m_treeIndices, GL_UNSIGNED_INT, nullptr, m_treeCount);
+        }
+        if (m_grassCount > 0)
+        {
+            glBindVertexArray(m_grassVao);
+            glDrawElementsInstanced(GL_TRIANGLES, m_grassIndices, GL_UNSIGNED_INT, nullptr, m_grassCount);
+        }
+        glBindVertexArray(0);
+        glEnable(GL_CULL_FACE);
+    }
+
+    // 4. Ocean Wave Spectrum
+    if (m_oceanShader.isValid())
+    {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glDisable(GL_CULL_FACE);
+        m_oceanShader.use();
+        m_oceanShader.setMat4("uView", view);
+        m_oceanShader.setMat4("uProjection", projection);
+        m_oceanShader.setFloat("uTime", m_time);
+        m_oceanShader.setVec2("uCamPosXZ", camXZ);
+        m_oceanShader.setFloat("uWaterLevel", m_waterLevel);
+        m_oceanShader.setFloat("uGridScale", 4.0f);
+        m_oceanShader.setFloat("uTerrainWorldSize", kTerrainWorldSize);
+        m_oceanShader.setFloat("uHeightScale", kHeightScale);
+        m_oceanShader.setVec3("uCameraPos", camPos);
+        m_oceanShader.setVec3("uSunDirection", sunDirection);
+        m_oceanShader.setVec3("uSunColor", sunColor);
+        m_oceanShader.setFloat("uSunIntensity", sunIntensity);
+        m_oceanShader.setFloat("uBloomThreshold", config.bloomThreshold);
+        m_oceanShader.setFloat("uRayleighScale", config.rayleighScale);
+        m_oceanShader.setFloat("uMieScale", config.mieScale);
+        m_oceanShader.setFloat("uAerialPerspective", config.aerialPerspective);
+        m_oceanShader.setInt("uEnableAtmosphere", config.enableAtmosphere ? 1 : 0);
+        m_oceanShader.setInt("uHeightMap", 0);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, m_heightTex.get());
+
+        glBindVertexArray(m_oceanVao);
+        glDrawElements(GL_TRIANGLES, m_oceanIndices, GL_UNSIGNED_INT, nullptr);
+        glBindVertexArray(0);
+        glEnable(GL_CULL_FACE);
+        glDisable(GL_BLEND);
+    }
+
+    // 5. Volumetric Smoke & Particle Simulation
+    if (m_particleShader.isValid() && m_partCount > 0 && (config.enableVolumetricSmoke || config.enableParticles))
+    {
+        std::vector<ParticleGPU> gpuData;
+        gpuData.reserve(m_particles.size());
+        for (const Particle& p : m_particles)
+        {
+            if (p.kind < 0.5f && !config.enableVolumetricSmoke) continue;
+            if (p.kind >= 0.5f && !config.enableParticles) continue;
+            const float normLife = std::clamp(p.life / std::max(p.maxLife, 1e-4f), 0.0f, 1.0f);
+            const float fade = smoothstepf(0.0f, 0.16f, normLife) * (1.0f - smoothstepf(0.65f, 1.0f, normLife));
+            gpuData.push_back({glm::vec4(p.pos, p.size), glm::vec4(p.color, fade), glm::vec2(p.seed, p.kind)});
+        }
+
+        if (!gpuData.empty())
+        {
+            glBindBuffer(GL_ARRAY_BUFFER, m_partInstVbo);
+            glBufferSubData(GL_ARRAY_BUFFER, 0, gpuData.size() * sizeof(ParticleGPU), gpuData.data());
+
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glDepthMask(GL_FALSE);
+            glDisable(GL_CULL_FACE);
+
+            const glm::vec3 camRight = glm::vec3(view[0][0], view[1][0], view[2][0]);
+            const glm::vec3 camUp = glm::vec3(view[0][1], view[1][1], view[2][1]);
+
+            m_particleShader.use();
+            m_particleShader.setMat4("uView", view);
+            m_particleShader.setMat4("uProjection", projection);
+            m_particleShader.setVec3("uCamRight", camRight);
+            m_particleShader.setVec3("uCamUp", camUp);
+            m_particleShader.setFloat("uTime", m_time);
+            m_particleShader.setVec3("uSunDirection", sunDirection);
+            m_particleShader.setVec3("uSunColor", sunColor);
+            m_particleShader.setFloat("uSunIntensity", sunIntensity);
+            m_particleShader.setFloat("uBloomThreshold", config.bloomThreshold);
+
+            glBindVertexArray(m_partVao);
+            glDrawArraysInstanced(GL_TRIANGLES, 0, 6, static_cast<GLsizei>(gpuData.size()));
+            glBindVertexArray(0);
+
+            glEnable(GL_CULL_FACE);
+            glDepthMask(GL_TRUE);
+            glDisable(GL_BLEND);
+        }
+    }
+}

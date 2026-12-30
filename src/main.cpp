@@ -1,11 +1,14 @@
 #include <glad/gl.h>
 #include <GLFW/glfw3.h>
 
+#include "game/PlayerController.hpp"
 #include "renderer/Camera.hpp"
+#include "renderer/GLDebug.hpp"
 #include "renderer/RenderConfig.hpp"
 #include "renderer/Renderer.hpp"
 #include "renderer/Scene.hpp"
 #include "renderer/ThreadPool.hpp"
+#include "world/WorldShowcase.hpp"
 #ifdef RENDERER_HAS_UI
 #include "ui/Editor.hpp"
 #endif
@@ -31,8 +34,13 @@ namespace
     {
         Camera* camera = nullptr;
         Renderer* renderer = nullptr;
+        PlayerController* player = nullptr;
         bool firstMouse = true;
         bool cameraCaptured = true;
+        bool windowFocused = true;
+        bool playerMode = false;
+        bool uiEnabled = false;
+        bool fixedCamera = false;
         double lastX = 0.0;
         double lastY = 0.0;
         std::array<bool, GLFW_KEY_LAST + 1> prevKeys{};
@@ -55,7 +63,7 @@ namespace
         std::string hdrEnvPath;
         std::string screenshotPath;
         std::string recordDemoDir;
-        std::string sceneName = "demo";
+        std::string sceneName = "survival";
         int windowWidth = 1280;
         int windowHeight = 720;
         int maxFrames = 0;
@@ -80,6 +88,7 @@ namespace
         bool planar = false;
         int planarPercent = 100;
         bool fixedCamera = false;
+        bool flyMode = false;
         bool ui = false;
         int ssrSteps = 32;
         bool fxaa = false;
@@ -88,6 +97,15 @@ namespace
         bool startStylized = false;
         bool wireframe = false;
         bool showStats = false;
+        bool atmosphere = false;
+        bool clouds = false;
+        bool godRays = false;
+        bool anamorphic = false;
+        bool motionBloom = false;
+        bool agx = false;
+        bool clipmapLOD = false;
+        std::string colorGrade = "neutral";
+        std::optional<glm::vec3> sunDir;
         DebugViewMode debugView = DebugViewMode::None;
     };
 
@@ -202,6 +220,23 @@ namespace
                 else std::cerr << "Invalid --bloom-strength value\n";
             }
             else if (arg == "--no-skybox") { options.hideSkybox = true; }
+            else if (arg == "--atmosphere") { options.atmosphere = true; }
+            else if (arg == "--clouds") { options.clouds = true; options.atmosphere = true; }
+            else if (arg == "--god-rays") { options.godRays = true; }
+            else if (arg == "--anamorphic") { options.anamorphic = true; }
+            else if (arg == "--motion-bloom") { options.motionBloom = true; }
+            else if (arg == "--agx") { options.agx = true; }
+            else if (arg == "--clipmap-lod") { options.clipmapLOD = true; }
+            else if (arg == "--color-grade" && i + 1 < argc) { options.colorGrade = argv[++i]; }
+            else if (arg == "--sun-dir" && i + 3 < argc) {
+                glm::vec3 d(
+                    std::strtof(argv[i + 1], nullptr),
+                    std::strtof(argv[i + 2], nullptr),
+                    std::strtof(argv[i + 3], nullptr)
+                );
+                if (glm::length(d) > 1e-4f) options.sunDir = glm::normalize(d);
+                i += 3;
+            }
             else if (arg == "--pcss") { options.pcss = true; }
             else if (arg == "--shadow-light-angle" && i + 1 < argc) {
                 char* end = nullptr;
@@ -221,6 +256,7 @@ namespace
             else if (arg == "--planar-percent" && i + 1 < argc) { options.planarPercent = std::clamp(std::atoi(argv[++i]), 25, 100); }
             else if (arg == "--ui") { options.ui = true; }
             else if (arg == "--fixed-camera") { options.fixedCamera = true; }
+            else if (arg == "--fly") { options.flyMode = true; }
             else if (arg == "--ssr-steps" && i + 1 < argc) { options.ssrSteps = std::clamp(std::atoi(argv[++i]), 8, 64); }
             else if (arg == "--no-transmission") { options.noTransmission = true; }
             else if (arg == "--quality" && i+1<argc) { ++i; }
@@ -314,10 +350,33 @@ namespace
             state->renderer->resize(width, height);
     }
 
+    void windowFocusCallback(GLFWwindow* window, int focused)
+    {
+        auto* state = static_cast<InputState*>(glfwGetWindowUserPointer(window));
+        if (!state)
+            return;
+
+        state->windowFocused = (focused == GLFW_TRUE);
+        state->firstMouse = true;
+        state->prevKeys.fill(false);
+
+        if (!state->windowFocused)
+        {
+            if (state->player)
+                state->player->clearTransientInput();
+            if (state->cameraCaptured)
+                glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+        }
+        else if (state->cameraCaptured && !state->fixedCamera && !state->uiEnabled)
+        {
+            glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+        }
+    }
+
     void mouseCallback(GLFWwindow* window, double xpos, double ypos)
     {
         auto* state = static_cast<InputState*>(glfwGetWindowUserPointer(window));
-        if (!state || !state->camera || !state->cameraCaptured)
+        if (!state || !state->camera || !state->cameraCaptured || !state->windowFocused)
             return;
 
         if (state->firstMouse)
@@ -339,7 +398,7 @@ namespace
     void scrollCallback(GLFWwindow* window, double, double yOffset)
     {
         auto* state = static_cast<InputState*>(glfwGetWindowUserPointer(window));
-        if (state && state->camera && state->cameraCaptured)
+        if (state && state->camera && state->cameraCaptured && state->windowFocused)
             state->camera->processMouseScroll(static_cast<float>(yOffset));
     }
 
@@ -350,13 +409,14 @@ namespace
             scene.loadModel(modelPath);
             return;
         }
-        scene.loadDefaultDemo();
+        scene.loadSurvivalWorld();
     }
 
-    void processInput(
+    PlayerInput processInput(
         GLFWwindow* window,
         InputState& inputState,
         Camera& camera,
+        PlayerController& player,
         Scene& scene,
         RenderConfig& config,
         const CliOptions& options,
@@ -364,33 +424,86 @@ namespace
         float deltaTime
     )
     {
+        PlayerInput playerInput;
         if (glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
             glfwSetWindowShouldClose(window, true);
 
-        const float speedBoost =
+        const bool sprinting =
             (glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
-             glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS) ? 3.0f : 1.0f;
+             glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS);
+        const float speedBoost = sprinting ? 3.0f : 1.0f;
 
-        if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
-            camera.processKeyboard(CameraMovement::Forward, deltaTime, speedBoost);
+        if (inputState.keyJustPressed(window, GLFW_KEY_V))
+        {
+            if (scene.hasCollision())
+            {
+                inputState.playerMode = !inputState.playerMode;
+                if (inputState.playerMode)
+                {
+                    player.placeFromEye(camera.getPosition(), &scene.collisionWorld());
+                    player.syncCamera(camera);
+                    std::cout << "[Mode] First-Person Player (grounded physics)\n";
+                }
+                else
+                {
+                    player.clearTransientInput();
+                    std::cout << "[Mode] Free-Fly Camera\n";
+                }
+            }
+            else
+            {
+                std::cout << "[Mode] Current scene has no collision geometry; staying in Free-Fly Camera\n";
+            }
+        }
 
-        if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
-            camera.processKeyboard(CameraMovement::Backward, deltaTime, speedBoost);
+        if (inputState.playerMode && scene.hasCollision())
+        {
+            playerInput.forward = (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS);
+            playerInput.backward = (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS);
+            playerInput.left = (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS);
+            playerInput.right = (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS);
+            playerInput.sprint = sprinting;
+            playerInput.jumpPressed = inputState.keyJustPressed(window, GLFW_KEY_SPACE);
+        }
+        else
+        {
+            if (glfwGetKey(window, GLFW_KEY_W) == GLFW_PRESS)
+                camera.processKeyboard(CameraMovement::Forward, deltaTime, speedBoost);
 
-        if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
-            camera.processKeyboard(CameraMovement::Left, deltaTime, speedBoost);
+            if (glfwGetKey(window, GLFW_KEY_S) == GLFW_PRESS)
+                camera.processKeyboard(CameraMovement::Backward, deltaTime, speedBoost);
 
-        if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
-            camera.processKeyboard(CameraMovement::Right, deltaTime, speedBoost);
+            if (glfwGetKey(window, GLFW_KEY_A) == GLFW_PRESS)
+                camera.processKeyboard(CameraMovement::Left, deltaTime, speedBoost);
 
-        if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS)
-            camera.processKeyboard(CameraMovement::Up, deltaTime, speedBoost);
+            if (glfwGetKey(window, GLFW_KEY_D) == GLFW_PRESS)
+                camera.processKeyboard(CameraMovement::Right, deltaTime, speedBoost);
 
-        if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS)
-            camera.processKeyboard(CameraMovement::Down, deltaTime, speedBoost);
+            if (glfwGetKey(window, GLFW_KEY_E) == GLFW_PRESS)
+                camera.processKeyboard(CameraMovement::Up, deltaTime, speedBoost);
+
+            if (glfwGetKey(window, GLFW_KEY_Q) == GLFW_PRESS)
+                camera.processKeyboard(CameraMovement::Down, deltaTime, speedBoost);
+        }
+
+        auto resetToSceneView = [&](bool forcePlayerMode)
+        {
+            camera.lookAt(scene.suggestedCameraPosition(), scene.suggestedCameraTarget());
+            if (scene.hasCollision() && (forcePlayerMode || inputState.playerMode))
+            {
+                inputState.playerMode = true;
+                player.respawn(scene.spawnPosition(), &scene.collisionWorld());
+                player.syncCamera(camera);
+            }
+            else
+            {
+                inputState.playerMode = false;
+                player.clearTransientInput();
+            }
+        };
 
         if (inputState.keyJustPressed(window, GLFW_KEY_R))
-            camera.lookAt(scene.suggestedCameraPosition(), scene.suggestedCameraTarget());
+            resetToSceneView(false);
 
         if (inputState.keyJustPressed(window, GLFW_KEY_1))
             config.applyStylePreset(ShadingMode::PBR);
@@ -450,27 +563,34 @@ namespace
         if (inputState.keyJustPressed(window, GLFW_KEY_F1))
         {
             loadPrimaryScene(scene, options.modelPath);
-            camera.lookAt(scene.suggestedCameraPosition(), scene.suggestedCameraTarget());
+            resetToSceneView(options.modelPath.empty() && !options.flyMode);
         }
 
         if (inputState.keyJustPressed(window, GLFW_KEY_F2))
         {
             scene.loadBenchmarkScene(options.stressObjects > 0 ? options.stressObjects : 10000);
-            camera.lookAt(scene.suggestedCameraPosition(), scene.suggestedCameraTarget());
+            resetToSceneView(false);
         }
 
         if (inputState.keyJustPressed(window, GLFW_KEY_F3))
         {
             scene.loadShowcaseRealistic();
             config.applyStylePreset(ShadingMode::PBR);
-            camera.lookAt(scene.suggestedCameraPosition(), scene.suggestedCameraTarget());
+            resetToSceneView(false);
         }
 
         if (inputState.keyJustPressed(window, GLFW_KEY_F4))
         {
             scene.loadShowcaseStylized();
             config.applyStylePreset(ShadingMode::Toon);
-            camera.lookAt(scene.suggestedCameraPosition(), scene.suggestedCameraTarget());
+            resetToSceneView(false);
+        }
+
+        if (inputState.keyJustPressed(window, GLFW_KEY_F5))
+        {
+            scene.loadSurvivalWorld();
+            config.applyStylePreset(ShadingMode::PBR);
+            resetToSceneView(!options.flyMode);
         }
 
         if (inputState.keyJustPressed(window, GLFW_KEY_P))
@@ -481,6 +601,8 @@ namespace
 
         if (glfwGetKey(window, GLFW_KEY_RIGHT_BRACKET) == GLFW_PRESS)
             config.exposure = std::min(5.0f, config.exposure + deltaTime);
+
+        return playerInput;
     }
 }
 
@@ -534,17 +656,40 @@ int main(int argc, char* argv[])
     glfwGetFramebufferSize(window, &width, &height);
     glViewport(0, 0, width, height);
 
-    std::cout << "GL Renderer: " << glGetString(GL_RENDERER) << '\n';
+    const char* glVendor = reinterpret_cast<const char*>(glGetString(GL_VENDOR));
+    const char* glRenderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+    const char* glVersion = reinterpret_cast<const char*>(glGetString(GL_VERSION));
+    const std::string rendererStr = glRenderer ? glRenderer : "Unknown";
+    const char* gpuProfile =
+        (rendererStr.find("NVIDIA") != std::string::npos) ? "NVIDIA Discrete GPU" :
+        (rendererStr.find("Intel") != std::string::npos) ? "Intel Integrated GPU" :
+        (rendererStr.find("AMD") != std::string::npos || rendererStr.find("Radeon") != std::string::npos) ? "AMD GPU" :
+        (rendererStr.find("llvmpipe") != std::string::npos || rendererStr.find("Software") != std::string::npos) ? "Software Renderer" :
+        "OpenGL GPU";
+
+    std::cout << "GL Vendor:   " << (glVendor ? glVendor : "Unknown") << '\n';
+    std::cout << "GL Renderer: " << rendererStr << " [" << gpuProfile << "]\n";
+    std::cout << "GL Version:  " << (glVersion ? glVersion : "Unknown") << '\n';
     std::cout << "Framebuffer: " << width << "x" << height << '\n';
 
+#ifndef NDEBUG
+    GLDebug::install(false);
+#endif
+
     Camera camera(glm::vec3(0.0f, 0.0f, options.stressObjects > 0 ? 20.0f : 5.0f));
+    PlayerController player;
 
     InputState inputState;
     inputState.camera = options.fixedCamera ? nullptr : &camera;
+    inputState.player = &player;
     inputState.cameraCaptured = !options.fixedCamera && !options.ui;
+    inputState.windowFocused = (glfwGetWindowAttrib(window, GLFW_FOCUSED) == GLFW_TRUE);
+    inputState.uiEnabled = options.ui;
+    inputState.fixedCamera = options.fixedCamera;
 
     glfwSetWindowUserPointer(window, &inputState);
     glfwSetFramebufferSizeCallback(window, framebufferSizeCallback);
+    glfwSetWindowFocusCallback(window, windowFocusCallback);
     glfwSetCursorPosCallback(window, mouseCallback);
     glfwSetScrollCallback(window, scrollCallback);
     if (inputState.cameraCaptured)
@@ -591,6 +736,15 @@ int main(int argc, char* argv[])
         if (options.bloomPyramid) renderConfig.enableBloom = true;
         if (options.noBloom) renderConfig.enableBloom = false;
         if (options.bloomStrength >= 0.0f) renderConfig.bloomStrength = options.bloomStrength;
+        if (options.atmosphere) renderConfig.enableAtmosphere = true;
+        if (options.clouds) { renderConfig.enableClouds = true; renderConfig.enableAtmosphere = true; }
+        if (options.godRays) renderConfig.enableGodRays = true;
+        if (options.anamorphic) renderConfig.enableAnamorphic = true;
+        if (options.motionBloom) renderConfig.enableMotionBloom = true;
+        if (options.agx) renderConfig.toneMapMode = ToneMapMode::AgX;
+        if (options.colorGrade == "teal-orange") renderConfig.colorGradePreset = ColorGradePreset::TealOrange;
+        else if (options.colorGrade == "moody") renderConfig.colorGradePreset = ColorGradePreset::MoodyFilm;
+        else if (options.colorGrade == "golden") renderConfig.colorGradePreset = ColorGradePreset::GoldenHour;
 
         std::string validationReport;
         if (!renderer.validatePipeline(renderConfig, &validationReport))
@@ -645,15 +799,49 @@ int main(int argc, char* argv[])
         {
             scene.loadShowcaseStylized();
         }
+        std::unique_ptr<WorldShowcase> worldShowcase;
+        if (options.sceneName == "world")
+        {
+            scene.clear();
+            DirectionalLight sun;
+            sun.direction = options.sunDir.value_or(glm::normalize(glm::vec3(-0.55f, -0.34f, -0.76f)));
+            sun.color = glm::vec3(1.0f, 0.90f, 0.76f);
+            sun.intensity = 2.8f;
+            scene.setDirectionalLight(sun);
+            scene.setSuggestedCamera(glm::vec3(-96.0f, 36.0f, 114.0f), glm::vec3(-2.0f, 13.0f, 8.0f));
+            renderConfig.enableAtmosphere = true;
+            renderConfig.enableClouds = true;
+            renderConfig.enableBloom = true;
+            renderConfig.bloomPyramid = true;
+            if (!options.godRays) renderConfig.enableGodRays = true;
+            if (options.colorGrade == "neutral") renderConfig.colorGradePreset = ColorGradePreset::GoldenHour;
+            renderConfig.toneMapMode = ToneMapMode::AgX;
+
+            worldShowcase = std::make_unique<WorldShowcase>(RENDERER_ASSET_DIR);
+            worldShowcase->showClipmapLOD = options.clipmapLOD;
+            worldShowcase->initialize();
+            renderer.setWorldShowcase(worldShowcase.get());
+        }
+        else if (options.sceneName == "demo")
+        {
+            scene.loadDefaultDemo();
+        }
+        else if (!options.modelPath.empty())
+        {
+            scene.loadModel(options.modelPath);
+        }
         else
         {
-            loadPrimaryScene(scene, options.modelPath);
+            scene.loadSurvivalWorld();
         }
 
         scene.configureImportedView(static_cast<float>(width) / std::max(1,height));
         if (options.importedProbe) scene.useImportedProbe();
         if (options.sunIntensity >= 0.0f) {
             auto sun = scene.directionalLight(); sun.intensity=options.sunIntensity; scene.setDirectionalLight(sun);
+        }
+        if (options.sunDir.has_value()) {
+            auto sun = scene.directionalLight(); sun.direction = *options.sunDir; scene.setDirectionalLight(sun);
         }
         const auto eye=options.eye.value_or(scene.suggestedCameraPosition());
         const auto target=options.target.value_or(scene.suggestedCameraTarget());
@@ -662,8 +850,29 @@ int main(int argc, char* argv[])
         const float sceneSpan = glm::length(scene.suggestedCameraPosition() - scene.suggestedCameraTarget());
         camera.setMovementSpeed(std::max(0.1f, sceneSpan * 0.6f));
 
-        float lastFrame = 0.0f;
-        float lastTitleUpdate = 0.0f;
+        const bool useInitialPlayerMode =
+            scene.hasCollision() && !options.flyMode && !options.fixedCamera && options.recordDemoDir.empty();
+        inputState.playerMode = useInitialPlayerMode;
+        if (useInitialPlayerMode)
+        {
+            if (options.eye.has_value())
+                player.placeFromEye(eye, &scene.collisionWorld());
+            else
+                player.respawn(scene.spawnPosition(), &scene.collisionWorld());
+            player.syncCamera(camera);
+            std::cout << "[Controls] WASD move | Mouse look | Space jump | Shift sprint | V free-fly | R respawn | Esc quit\n";
+        }
+
+        constexpr float kFixedDt = 1.0f / 120.0f;
+        constexpr float kMaxFrameDt = 0.1f;
+        constexpr int kMaxSubsteps = 8;
+        float physicsAccumulator = 0.0f;
+        bool pendingJump = false;
+
+        float lastFrame = (!options.recordDemoDir.empty())
+            ? 0.0f
+            : static_cast<float>(glfwGetTime());
+        float lastTitleUpdate = lastFrame;
         int renderedFrames = 0;
 
         while (!glfwWindowShouldClose(window))
@@ -671,7 +880,8 @@ int main(int argc, char* argv[])
             const float currentFrame = (!options.recordDemoDir.empty())
                 ? static_cast<float>(renderedFrames) / 30.0f
                 : static_cast<float>(glfwGetTime());
-            const float deltaTime = currentFrame - lastFrame;
+            const float rawDeltaTime = currentFrame - lastFrame;
+            const float deltaTime = std::clamp(rawDeltaTime, 0.0f, kMaxFrameDt);
             lastFrame = currentFrame;
 
             glfwPollEvents();
@@ -682,14 +892,17 @@ int main(int argc, char* argv[])
                 glfwSetInputMode(window, GLFW_CURSOR, inputState.cameraCaptured ? GLFW_CURSOR_DISABLED : GLFW_CURSOR_NORMAL);
             }
 #endif
+            PlayerInput playerInput;
             if (options.recordDemoDir.empty())
             {
-                if (!options.fixedCamera && inputState.cameraCaptured)
-                    processInput(
-                        window, inputState, camera, scene, renderConfig,
+                if (!options.fixedCamera && inputState.cameraCaptured && inputState.windowFocused)
+                {
+                    playerInput = processInput(
+                        window, inputState, camera, player, scene, renderConfig,
                         options, renderer.lastStats(), deltaTime
                     );
-                else if (!options.ui && glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
+                }
+                else if (!options.ui && inputState.windowFocused && glfwGetKey(window, GLFW_KEY_ESCAPE) == GLFW_PRESS)
                     glfwSetWindowShouldClose(window, GLFW_TRUE);
             }
             else
@@ -709,15 +922,43 @@ int main(int argc, char* argv[])
                 const float phaseAngle = static_cast<float>(renderedFrames) * 0.032f;
                 const float orbitRadius = (renderedFrames < 120) ? 8.2f : 8.6f;
                 const float camHeight = (renderedFrames < 120) ? 2.65f : 3.05f;
-                const glm::vec3 target = scene.suggestedCameraTarget();
+                const glm::vec3 camTarget = scene.suggestedCameraTarget();
                 camera.lookAt(
-                    target + glm::vec3(
+                    camTarget + glm::vec3(
                         std::sin(phaseAngle) * orbitRadius,
-                        camHeight - target.y,
+                        camHeight - camTarget.y,
                         std::cos(phaseAngle) * orbitRadius
                     ),
-                    target
+                    camTarget
                 );
+            }
+
+            if (worldShowcase)
+                worldShowcase->update(deltaTime);
+            // Fixed-timestep physics update separated from rendering
+            if (inputState.playerMode && scene.hasCollision() && options.recordDemoDir.empty())
+            {
+                if (!inputState.windowFocused)
+                    pendingJump = false;
+                else if (playerInput.jumpPressed)
+                    pendingJump = true;
+
+                physicsAccumulator = std::min(physicsAccumulator + deltaTime, kFixedDt * static_cast<float>(kMaxSubsteps));
+                int steps = 0;
+                while (physicsAccumulator >= kFixedDt && steps < kMaxSubsteps)
+                {
+                    playerInput.jumpPressed = pendingJump;
+                    pendingJump = false;
+                    player.fixedUpdate(kFixedDt, camera.getYaw(), playerInput, &scene.collisionWorld());
+                    physicsAccumulator -= kFixedDt;
+                    ++steps;
+                }
+                player.syncCamera(camera);
+            }
+            else
+            {
+                physicsAccumulator = 0.0f;
+                pendingJump = false;
             }
 
             glfwGetFramebufferSize(window, &width, &height);
@@ -777,12 +1018,12 @@ int main(int argc, char* argv[])
                 const RenderStats& stats = renderer.lastStats();
                 std::ostringstream title;
                 title << std::fixed << std::setprecision(1)
-                      << "OpenGL Renderer | " << stats.fps << " FPS"
+                      << "OpenGL Survival | " << stats.fps << " FPS"
+                      << " | " << (inputState.playerMode ? (player.isGrounded() ? "[FP Ground]" : "[FP Air]") : "[FLY]")
+                      << " | Pos (" << player.position().x << "," << player.position().y << "," << player.position().z << ")"
                       << " | CPU: " << std::setprecision(2) << stats.cpuFrameMs << " ms"
-                      << " | GPU: " << stats.gpuFrameMs << " ms"
                       << " | Draws: " << stats.drawCalls
                       << " | " << (renderConfig.shadingMode == ShadingMode::PBR ? "Realistic" : "Stylized")
-                      << " | " << debugViewName(renderConfig.debugView)
                       << (renderConfig.enableWireframe ? " [Wire]" : "");
                 glfwSetWindowTitle(window, title.str().c_str());
                 lastTitleUpdate = currentFrame;

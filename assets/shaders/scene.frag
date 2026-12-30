@@ -350,8 +350,8 @@ vec3 evalPBR(
     vec3 kS = F;
     vec3 kD = (vec3(1.0) - kS) * (1.0 - metallic);
     float NdotL = max(dot(N, L), 0.0);
-    float nv = max(dot(N,V),0.0);
-    if (nv <= 0.0 || NdotL <= 0.0) return vec3(0);
+    if (NdotL <= 0.0) return vec3(0);
+    float nv = max(dot(N, V), 1e-4);
     if (abs(uAnisotropy)>0.001) specular = anisotropicSpecular(N,V,L,H,roughness)*F;
     vec3 base = kD * albedo * (1.0 - transmission) / PI + specular;
     vec3 sheen = clamp(uSheenColor,0.0,1.0);
@@ -677,7 +677,7 @@ void main()
     vec4 texAlbedo = (uHasAlbedoMap != 0)
         ? texture(uAlbedoMap, vTexCoord)
         : vec4(1.0);
-    vec3 albedo = pow(texAlbedo.rgb, vec3(2.2)) * uAlbedo;
+    vec3 albedo = texAlbedo.rgb * uAlbedo;
     if (uAlphaCutoff >= 0.0 && texAlbedo.a < uAlphaCutoff) discard;
     float alpha = uAlphaCutoff >= 0.0 ? 1.0 : clamp(uOpacity * texAlbedo.a, 0.0, 1.0);
 
@@ -698,7 +698,7 @@ void main()
 
     vec3 emissive = uEmissive;
     if (uHasEmissiveMap != 0)
-        emissive *= pow(texture(uEmissiveMap, vTexCoord).rgb, vec3(2.2));
+        emissive *= texture(uEmissiveMap, vTexCoord).rgb;
 
     vec3 geomN = normalize(vNormal);
     if (!gl_FrontFacing)

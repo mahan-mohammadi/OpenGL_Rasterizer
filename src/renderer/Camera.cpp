@@ -118,6 +118,41 @@ void Camera::setMovementSpeed(float speed)
     movementSpeed = std::max(0.1f, speed);
 }
 
+void Camera::setPosition(const glm::vec3& newPosition)
+{
+    position = newPosition;
+}
+
+const glm::vec3& Camera::getPosition() const
+{
+    return position;
+}
+
+const glm::vec3& Camera::getFront() const
+{
+    return front;
+}
+
+const glm::vec3& Camera::getRight() const
+{
+    return right;
+}
+
+const glm::vec3& Camera::getUp() const
+{
+    return up;
+}
+
+float Camera::getYaw() const
+{
+    return yaw;
+}
+
+float Camera::getPitch() const
+{
+    return pitch;
+}
+
 float Camera::getZoom() const
 {
     return zoom;

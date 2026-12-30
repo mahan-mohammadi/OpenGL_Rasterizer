@@ -1,18 +1,32 @@
 # OpenGL Real-Time Renderer
 
-![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C) ![OpenGL](https://img.shields.io/badge/OpenGL-3.3_Core-5586A4) ![Linux](https://img.shields.io/badge/platform-Linux-333333) ![Milestone](https://img.shields.io/badge/milestone-M10.8-248a65) ![Editor](https://img.shields.io/badge/editor-Dear_ImGui-7664ac)
+![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C) ![OpenGL](https://img.shields.io/badge/OpenGL-3.3_Core-5586A4) ![Linux](https://img.shields.io/badge/platform-Linux-333333) ![Tests](https://img.shields.io/badge/tests-22%2F22_passing-248a65) ![Editor](https://img.shields.io/badge/editor-Dear_ImGui-7664ac)
 
-A Linux-first C++20 real-time graphics engine and rendering research sandbox. Built around an explicit OpenGL forward pipeline, it combines physically based materials, hybrid reflections, optical effects, cinematic post-processing and an interactive scene editor.
+A Linux-first C++20 real-time graphics engine, procedural world showcase, and playable first-person survival sandbox built around an explicit OpenGL 3.3 Core forward HDR pipeline.
 
-![Neon Corridor — native renderer output](showcase/screenshots/m108_neon_1080p.png)
+![Procedural World — native renderer output](showcase/screenshots/world_hero.png)
 
-*Neon Corridor · M10.8 · Native 1920 × 1080 capture*
+*Procedural World Showcase · Eroded ridged terrain, geometry clipmaps, ocean wave spectrum, interior-mapped city, instanced foliage, volumetric clouds & Rayleigh sky*
 
-[Showcase](#showcase) · [Features](#features) · [Build](#build) · [Quick start](#quick-start) · [Editor](#scene-editor) · [Architecture](#rendering-architecture) · [Benchmarks](#benchmarks) · [Roadmap](#roadmap)
+[Showcase](#showcase) · [Features](#features) · [Build](#build) · [Quick start](#quick-start) · [Scene editor](#scene-editor) · [Documentation](#documentation) · [Architecture](#rendering-architecture)
 
 ## Showcase
 
-All images below are actual renderer output, captured at native 1920 × 1080 (16:9). No AI-generated imagery, upscaling or external rendering software.
+All images below are actual native renderer output (no AI-generated imagery, upscaling, or external rendering software). Lab captures were rendered on Mesa Intel HD Graphics P530; 16:9 widescreen Procedural World captures were rendered headless at 1280×720 via Xvfb / Mesa.
+
+### Procedural World Showcase
+
+| Island Panorama | Interior-Mapped City |
+| :---: | :---: |
+| ![World Hero](showcase/screenshots/world_hero.png) | ![Interior-Mapped City](showcase/screenshots/world_city_interior.png) |
+| Ridged fractal terrain, hydraulic erosion, clipmaps, ocean & foliage | Ray–box 3D interior mapping, Venetian blinds, Fresnel glass & bloom |
+
+| Ocean Wave Spectrum | Hydraulic Erosion & Foliage |
+| :---: | :---: |
+| ![Ocean Wave Spectrum](showcase/screenshots/world_ocean_sunset.png) | ![Terrain Erosion](showcase/screenshots/world_terrain_erosion.png) |
+| 8-wave Gerstner spectrum, Beer–Lambert depth, foam & volumetric clouds | Eroded mountain gullies, texture splatting, instanced trees & SSS grass |
+
+### Material, Reflection & Lighting Labs
 
 | Hybrid Reflection Lab | Optics Lab |
 | :---: | :---: |
@@ -33,15 +47,19 @@ All images below are actual renderer output, captured at native 1920 × 1080 (16
 
 | System | Implementation |
 | --- | --- |
-| Physically based shading | Cook–Torrance GGX, metallic/roughness workflow, normal maps, emission, split-sum IBL |
-| Advanced materials | Clearcoat, anisotropic GGX, Charlie sheen, approximate RGB thin-film iridescence |
-| Optical materials | Screen-space transmission, Fresnel, Beer–Lambert absorption, rough refraction, RGB dispersion |
-| Hybrid reflections | Mirrored-camera planar captures, cached box-projected cubemap probes, legacy SSR, half-resolution Hi-Z SSR, temporal stabilization |
-| Shadows | Cascaded directional shadow maps, PCF, PCSS, cached point-light cubemap shadows |
-| Post-processing | Scalable SSAO, Gaussian or multiscale bloom, ACES tone mapping, FXAA |
-| Assets | Assimp OBJ/glTF/GLB import, per-mesh culling and sorting, alpha masking, Radiance HDR and optional OpenEXR environments |
-| Editor | Dear ImGui, object selection, transforms, material and light editing, HDRI switching, undo/redo, JSON edit overlays |
-| Engineering | RAII GPU resources, CPU worker pool, frustum culling, GPU timestamp queries, regression tests and reproducible captures |
+| **Procedural Terrain** | Ridged fractal elevation, domain warp, 55,000-droplet hydraulic erosion (flow + deposition maps), 4-level geometry clipmaps, elevation/slope/erosion texture splatting |
+| **Water & Atmosphere** | 8-wave directional ocean wave spectrum (Fresnel, foam, Beer–Lambert absorption, wave SSS), analytic Rayleigh/Mie scattering, aerial perspective, raymarched volumetric clouds |
+| **City & Volumetrics** | Procedural coastal skyline with tangent-space ray–box interior mapping, rising volumetric smoke plumes, drifting sunlit spark/dust particle simulation |
+| **Foliage & Instancing** | 900 instanced pine trees + 2,400 wind-swayed grass tufts with subsurface scattering, plus a 10,000-object frustum-culled benchmark scene |
+| **Physically Based Shading** | Cook–Torrance GGX, metallic/roughness, normal/roughness/AO/emissive maps, clearcoat, anisotropy, Charlie sheen, iridescence, split-sum IBL |
+| **Optical Materials** | Screen-space transmission, Fresnel, Beer–Lambert absorption, rough refraction, RGB dispersion |
+| **Hybrid Reflections** | Mirrored-camera planar captures, cached box-projected cubemap probes, legacy SSR, half-resolution Hi-Z SSR, temporal stabilization |
+| **Shadows & Occlusion** | 3-cascade directional CSM, PCF, PCSS, cached point-light cubemap shadows, scalable SSAO |
+| **Post-Processing** | Gaussian or multiscale HDR bloom, crepuscular god rays, anamorphic lens flare, motion bloom, AgX / ACES tone mapping, color grading presets, vignette, FXAA |
+| **Gameplay & Tests** | First-person survival controller (`PlayerController`, `CollisionWorld`, `Terrain`), `test_gameplay` (14/14) and `test_renderer` (8/8) |
+| **Editor & Assets** | Optional Dear ImGui editor, Assimp OBJ/glTF/GLB import, Radiance HDR & OpenEXR environments, `#include` shader hot-reload |
+
+See [docs/FEATURES.md](docs/FEATURES.md) for the complete system-by-system breakdown and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the frame graph and shader module layout.
 
 ## Build
 
@@ -88,6 +106,17 @@ CMake can fetch Dear ImGui v1.91.9, or use an existing checkout via `-DIMGUI_DIR
 ## Quick start
 
 ```bash
+# Procedural World Showcase (eroded ridged terrain, clipmaps, ocean wave spectrum,
+# interior-mapped city, instanced foliage, volumetric clouds, Rayleigh sky, smoke & particles)
+./build/renderer --scene world --atmosphere --clouds --god-rays \
+    --anamorphic --agx --color-grade golden --bloom-pyramid --fxaa
+
+# Visualize geometry clipmap LOD rings
+./build/renderer --scene world --clipmap-lod --atmosphere --clouds --fxaa
+
+# Playable first-person survival world
+./build/renderer --scene survival --atmosphere --clouds --ssao --fxaa
+
 # Hybrid reflections without screen-space artifacts on the marked floor
 ./build/renderer --scene reflection --planar --probes \
     --probe-size 256 --quality medium --fxaa --stats
@@ -107,7 +136,14 @@ CMake can fetch Dear ImGui v1.91.9, or use an existing checkout via `-DIMGUI_DIR
     --ssr-temporal --ssr-steps 16 --quality medium --fxaa
 ```
 
-Built-in scenes: `demo`, `realistic`, `stylized`, `gallery`, `neon`, `cavern`, `temple`, `optics`, `reflection`, `materials`, `stress`. No external model downloads are required for these scenes.
+Built-in scenes: `world`, `survival`, `demo`, `realistic`, `stylized`, `gallery`, `neon`, `cavern`, `temple`, `optics`, `reflection`, `materials`, `stress`. No external model downloads are required for these scenes.
+
+New atmosphere & cinematic post-FX flags: `--atmosphere`, `--clouds`, `--god-rays`, `--anamorphic`, `--motion-bloom`, `--agx`, `--color-grade <neutral|teal-orange|moody|golden>`, `--clipmap-lod`, `--sun-dir <x y z>`.
+
+## Documentation
+
+- [docs/FEATURES.md](docs/FEATURES.md) — Complete matrix of rendering, procedural, simulation, and gameplay features.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Frame graph, directory layout, shader `#include` system, and headless testing.
 
 ### External models and HDRI
 
@@ -201,27 +237,36 @@ The script renders six scenes, verifies their exact PNG dimensions and saves the
 ## Project layout
 
 ```text
-assets/shaders/   GLSL rendering passes
-external/        Third-party dependencies
-scenes/          JSON launch configurations
-showcase/        Native screenshots and demos
-src/renderer/    Rendering, geometry, asset and resource systems
-src/ui/          Editor and scene authoring
-tests/           Shader smoke tests and launcher tests
-tools/           Asset fetching, scene launching and capture tooling
+assets/shaders/   GLSL rendering passes & shared include modules
+docs/             Feature matrix and rendering architecture docs
+external/         Third-party dependencies
+scenes/           JSON launch configurations
+showcase/         Native screenshots and demos
+src/game/         First-person survival controller, terrain & collision
+src/renderer/     Rendering, geometry, asset and resource systems
+src/ui/           Editor and scene authoring
+src/world/        Procedural world, erosion, clipmaps, city, ocean & particles
+tests/            Shader smoke tests and launcher tests
+tools/            Asset fetching, scene launching and capture tooling
 ```
 
 ## Roadmap
 
-M10.1–M10.8 introduces optical materials, hybrid reflections, advanced PBR, quality presets, OpenEXR, GPU profiling, external scenes and interactive editing. Implemented does not imply exhaustive glTF conformance or regression coverage.
+M10.1–M10.8 introduces optical materials, hybrid reflections, advanced PBR, quality presets, OpenEXR, GPU profiling, external scenes and interactive editing.
 
-**Next: Milestone 11 — cinematic environments**
+**Milestone 11 — cinematic environments & procedural worlds (implemented)**
 
-- Volumetric lighting and fog
-- Atmospheric scattering and physically based skies
-- Depth of field and cinematic cameras
-- Volumetric clouds
-- Integrated environment showcases
+- Analytic Rayleigh/Mie atmospheric scattering and aerial perspective
+- Raymarched volumetric clouds with self-shadowing and horizon blending
+- Crepuscular god rays, anamorphic lens flare, motion bloom, AgX tone mapping & color grading
+- Ridged fractal terrain, 55,000-droplet hydraulic erosion & 4-level geometry clipmaps
+- 8-wave Gerstner ocean spectrum, procedural city with interior mapping, instanced foliage & volumetric smoke particles
+
+**Next: Milestone 12**
+
+- Depth of field and cinematic camera splines
+- Full screen-space contact shadow raymarching & steep parallax occlusion mapping in `scene.frag`
+- Expanded glTF material extension import and standalone scene serialization
 
 Current limitations include approximate single-interface transmission, screen-space reflection visibility limits, scene-defined planar reflectors, limited probe coverage, partial glTF material-extension import and edit-overlay persistence rather than fully standalone scene serialization. Object picking is bounds-based; undo/redo is limited to committed object edits.
 

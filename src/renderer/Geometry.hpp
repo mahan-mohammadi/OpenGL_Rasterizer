@@ -57,4 +57,10 @@ namespace Geometry
         const std::vector<Texture>& textures = {},
         std::optional<MaterialParams> material = std::nullopt
     );
+
+    std::unique_ptr<Mesh> createBox(
+        const glm::vec3& halfExtents,
+        const std::vector<Texture>& textures = {},
+        std::optional<MaterialParams> material = std::nullopt
+    );
 }

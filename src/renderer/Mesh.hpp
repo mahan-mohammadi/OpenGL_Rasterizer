@@ -43,9 +43,19 @@ public:
     Mesh(Mesh&& other) noexcept;
     Mesh& operator=(Mesh&& other) noexcept;
 
-    void draw(const Shader& shader, bool bindTextures = true) const;
+    void draw(const Shader& shader, bool bindTextures = true, float alphaCutoffOverride = -2.0f) const;
+    void drawInstanced(const Shader& shader, GLsizei instanceCount, bool bindTextures = true) const;
+    void drawGeometryOnly() const;
+    void attachInstanceMat4(GLuint buffer, GLuint attribStart = 5, GLsizei stride = sizeof(glm::mat4), std::size_t offset = 0) const;
+
+    const std::optional<MaterialParams>& defaultMaterial() const { return material; }
+    const std::vector<Texture>& getTextures() const { return textures; }
+    GLuint vao() const { return VAO; }
+    GLsizei getIndexCount() const { return indexCount; }
 
 private:
+    void bindMaterialTextures(const Shader& shader, bool bindTextures, float alphaCutoff) const;
+
     GLuint VAO = 0;
     GLuint VBO = 0;
     GLuint EBO = 0;

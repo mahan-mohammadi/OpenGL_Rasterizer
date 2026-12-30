@@ -11,6 +11,20 @@ enum class ShadingMode : int
     Toon = 1
 };
 
+enum class ToneMapMode : int
+{
+    ACES = 0,
+    AgX = 1
+};
+
+enum class ColorGradePreset : int
+{
+    Neutral = 0,
+    TealOrange = 1,
+    MoodyFilm = 2,
+    GoldenHour = 3
+};
+
 enum class DebugViewMode : int
 {
     None = 0,
@@ -24,32 +38,79 @@ enum class DebugViewMode : int
 struct RenderConfig
 {
     ShadingMode shadingMode = ShadingMode::PBR;
+    ToneMapMode toneMapMode = ToneMapMode::ACES;
     float exposure = 1.0f;
     float iblIntensity = 1.0f;
+    bool enableMultiScatterIBL = true;
+    bool enableVSync = false;
+
+    // Shadows
+    int shadowResolution = 2048;
+    int pointShadowResolution = 512;
+    float pointShadowFarPlane = 30.0f;
+    bool enablePCSS = false;
+    float shadowLightAngle = 2.0f; // angular radius in degrees
+    float cascadeBlend = 0.15f;    // fraction of cascade range blended across seam
+    bool enableContactShadows = true;
+    float contactShadowLength = 0.35f;
+
+    // SSAO
     bool enableSSAO = false;
-    int ssaoPercent = 100; // geometry buffer scale; AO buffer is half of this
+    int ssaoPercent = 100;
     int ssaoSamples = 16;
+    float ssaoRadius = 0.6f;
+    float ssaoStrength = 1.0f;
+
+    // Reflections & Transmission
     bool profileGPU = false;
-    bool enableTransmission = true; // only affects explicitly transmissive materials
-    bool enableSSR = false; // optional second opaque shading pass
+    bool enableTransmission = true;
+    bool enableSSR = false;
     int ssrSteps = 32;
     bool enableDedicatedSSR = false;
     bool enableTemporalSSR = false;
-    bool enableProbes = false; // cached local specular reflection
+    bool enableProbes = false;
     int probeSize = 128;
     bool enablePlanar = false;
-    int planarPercent = 100; // capture resolution relative to main framebuffer
+    int planarPercent = 100;
+
+    // Post-processing
     bool enableFXAA = false;
-    bool enablePCSS = false;
-    float shadowLightAngle = 2.0f; // angular radius in degrees
-    float ssaoRadius = 0.6f;
-    float ssaoStrength = 1.0f;
     bool enableSkybox = true;
     bool enableBloom = true;
     bool bloomPyramid = false;
     int bloomLevels = 5;
     float bloomThreshold = 1.0f;
     float bloomStrength = 0.12f;
+    bool enableGodRays = false;
+    float godRayIntensity = 0.45f;
+    float godRayDecay = 0.96f;
+    bool enableAnamorphic = false;
+    float anamorphicStrength = 0.35f;
+    bool enableMotionBloom = false;
+    float motionBloomStrength = 0.25f;
+
+    // Color grading
+    ColorGradePreset colorGradePreset = ColorGradePreset::Neutral;
+    float contrast = 1.0f;
+    float saturation = 1.0f;
+    float colorTemp = 0.0f; // -1 cool .. +1 warm
+    float vignette = 0.18f;
+
+    // Atmosphere & Volumetric Clouds
+    bool enableAtmosphere = false;
+    float rayleighScale = 1.0f;
+    float mieScale = 1.0f;
+    float aerialPerspective = 0.35f;
+    bool enableClouds = false;
+    float cloudCoverage = 0.50f;
+    float cloudDensity = 0.65f;
+    int cloudSteps = 24;
+
+    // Volumetric Smoke & Particles
+    bool enableVolumetricSmoke = true;
+    bool enableParticles = true;
+
+    // Stylized / Debug
     bool enableOutlines = false;
     float outlineWidth = 0.025f;
     glm::vec3 outlineColor = glm::vec3(0.04f, 0.04f, 0.07f);
@@ -94,63 +155,77 @@ struct RenderConfig
     // Quality changes budgets only; it never silently enables effects.
     bool applyQualityPreset(const std::string& name)
     {
-        if (name == "low") { ssaoPercent=50; ssaoSamples=8; ssrSteps=8; planarPercent=50; probeSize=64; bloomLevels=3; }
-        else if (name == "medium") { ssaoPercent=75; ssaoSamples=12; ssrSteps=16; planarPercent=75; probeSize=128; bloomLevels=4; }
-        else if (name == "high") { ssaoPercent=100; ssaoSamples=16; ssrSteps=32; planarPercent=100; probeSize=256; bloomLevels=5; }
-        else if (name == "ultra") { ssaoPercent=100; ssaoSamples=16; ssrSteps=64; planarPercent=100; probeSize=256; bloomLevels=6; }
+        if (name == "low") {
+            ssaoPercent = 50; ssaoSamples = 8; ssrSteps = 8; planarPercent = 50; probeSize = 64; bloomLevels = 3;
+            shadowResolution = 1024; pointShadowResolution = 256; cloudSteps = 12;
+        }
+        else if (name == "medium") {
+            ssaoPercent = 75; ssaoSamples = 12; ssrSteps = 16; planarPercent = 75; probeSize = 128; bloomLevels = 4;
+            shadowResolution = 2048; pointShadowResolution = 512; cloudSteps = 20;
+        }
+        else if (name == "high") {
+            ssaoPercent = 100; ssaoSamples = 16; ssrSteps = 32; planarPercent = 100; probeSize = 256; bloomLevels = 5;
+            shadowResolution = 2048; pointShadowResolution = 512; cloudSteps = 32;
+        }
+        else if (name == "ultra") {
+            ssaoPercent = 100; ssaoSamples = 16; ssrSteps = 64; planarPercent = 100; probeSize = 256; bloomLevels = 6;
+            shadowResolution = 4096; pointShadowResolution = 1024; cloudSteps = 48;
+        }
         else return false;
         return true;
     }
 
     void applyStylePreset(ShadingMode mode)
     {
-        const bool ssao = enableSSAO;
-        const int aoPercent = ssaoPercent, aoSamples = ssaoSamples;
-        const bool profile = profileGPU;
-        const bool transmission = enableTransmission;
-        const bool ssr = enableSSR;
-        const int steps = ssrSteps;
-        const bool dedicatedSSR = enableDedicatedSSR;
-        const bool temporalSSR = enableTemporalSSR;
-        const bool probes = enableProbes;
-        const int probeRes = probeSize;
-        const bool planar = enablePlanar;
-        const int planarRes = planarPercent;
-        const bool fxaa = enableFXAA;
-        const bool pcss = enablePCSS;
-        const float lightAngle = shadowLightAngle;
-        const bool pyramid = bloomPyramid;
-        const int levels = bloomLevels;
-        const float radius = ssaoRadius, strength = ssaoStrength;
-        const bool wireframe = enableWireframe;
-        const DebugViewMode debug = debugView;
+        const RenderConfig prev = *this;
         *this = (mode == ShadingMode::Toon) ? stylizedPreset() : realisticPreset();
-        enableWireframe = wireframe;
-        enableSSAO = ssao;
-        ssaoPercent = aoPercent; ssaoSamples = aoSamples; profileGPU = profile;
-        enableTransmission = transmission;
-        enableSSR = ssr;
-        ssrSteps = steps;
-        enableDedicatedSSR = dedicatedSSR;
-        enableTemporalSSR = temporalSSR;
-        enableProbes = probes;
-        probeSize = probeRes;
-        enablePlanar = planar;
-        planarPercent = planarRes;
-        enableFXAA = fxaa;
-        enablePCSS = pcss;
-        shadowLightAngle = lightAngle;
-        bloomPyramid = pyramid;
-        bloomLevels = levels;
-        ssaoRadius = radius;
-        ssaoStrength = strength;
-        debugView = debug;
+        toneMapMode = prev.toneMapMode;
+        enableMultiScatterIBL = prev.enableMultiScatterIBL;
+        enableVSync = prev.enableVSync;
+        shadowResolution = prev.shadowResolution;
+        pointShadowResolution = prev.pointShadowResolution;
+        pointShadowFarPlane = prev.pointShadowFarPlane;
+        cascadeBlend = prev.cascadeBlend;
+        enableContactShadows = prev.enableContactShadows;
+        contactShadowLength = prev.contactShadowLength;
+        enableWireframe = prev.enableWireframe;
+        enableSSAO = prev.enableSSAO;
+        ssaoPercent = prev.ssaoPercent; ssaoSamples = prev.ssaoSamples;
+        ssaoRadius = prev.ssaoRadius; ssaoStrength = prev.ssaoStrength;
+        profileGPU = prev.profileGPU;
+        enableTransmission = prev.enableTransmission;
+        enableSSR = prev.enableSSR; ssrSteps = prev.ssrSteps;
+        enableDedicatedSSR = prev.enableDedicatedSSR; enableTemporalSSR = prev.enableTemporalSSR;
+        enableProbes = prev.enableProbes; probeSize = prev.probeSize;
+        enablePlanar = prev.enablePlanar; planarPercent = prev.planarPercent;
+        enableFXAA = prev.enableFXAA;
+        enablePCSS = prev.enablePCSS; shadowLightAngle = prev.shadowLightAngle;
+        bloomPyramid = prev.bloomPyramid; bloomLevels = prev.bloomLevels;
+        enableGodRays = prev.enableGodRays; godRayIntensity = prev.godRayIntensity; godRayDecay = prev.godRayDecay;
+        enableAnamorphic = prev.enableAnamorphic; anamorphicStrength = prev.anamorphicStrength;
+        enableMotionBloom = prev.enableMotionBloom; motionBloomStrength = prev.motionBloomStrength;
+        colorGradePreset = prev.colorGradePreset;
+        contrast = prev.contrast; saturation = prev.saturation; colorTemp = prev.colorTemp; vignette = prev.vignette;
+        enableAtmosphere = prev.enableAtmosphere;
+        rayleighScale = prev.rayleighScale; mieScale = prev.mieScale; aerialPerspective = prev.aerialPerspective;
+        enableClouds = prev.enableClouds; cloudCoverage = prev.cloudCoverage; cloudDensity = prev.cloudDensity; cloudSteps = prev.cloudSteps;
+        enableVolumetricSmoke = prev.enableVolumetricSmoke;
+        enableParticles = prev.enableParticles;
+        debugView = prev.debugView;
     }
 
     bool validate(std::string* outReason = nullptr) const
     {
-        if (ssaoPercent < 50 || ssaoPercent > 100 || ssaoSamples < 4 || ssaoSamples > 16 || (probeSize != 64 && probeSize != 128 && probeSize != 256) || planarPercent < 25 || planarPercent > 100 || ssrSteps < 8 || ssrSteps > 64 || !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) || bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f || exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
-            outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f)
+        if (ssaoPercent < 50 || ssaoPercent > 100 || ssaoSamples < 4 || ssaoSamples > 16 ||
+            (probeSize != 64 && probeSize != 128 && probeSize != 256) ||
+            planarPercent < 25 || planarPercent > 100 || ssrSteps < 8 || ssrSteps > 64 ||
+            !(shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ||
+            bloomLevels < 1 || bloomLevels > 6 || ssaoRadius <= 0.0f || ssaoStrength < 0.0f ||
+            exposure <= 0.0f || bloomThreshold < 0.0f || bloomStrength < 0.0f ||
+            outlineWidth < 0.0f || toonBands < 1 || posterizeLevels < 1.0f ||
+            shadowResolution < 256 || shadowResolution > 8192 ||
+            pointShadowResolution < 128 || pointShadowResolution > 2048 ||
+            pointShadowFarPlane < 1.0f || cloudSteps < 4 || cloudSteps > 96)
         {
             if (outReason)
                 *outReason = "RenderConfig has out-of-range rendering parameters";
@@ -162,11 +237,16 @@ struct RenderConfig
     void sanitize()
     {
         ssrSteps = std::clamp(ssrSteps, 8, 64);
-        ssaoPercent = std::clamp(ssaoPercent,50,100);
-        ssaoSamples = std::clamp(ssaoSamples,4,16);
+        ssaoPercent = std::clamp(ssaoPercent, 50, 100);
+        ssaoSamples = std::clamp(ssaoSamples, 4, 16);
         probeSize = probeSize <= 64 ? 64 : (probeSize <= 128 ? 128 : 256);
         planarPercent = std::clamp(planarPercent, 25, 100);
+        shadowResolution = std::clamp(shadowResolution, 256, 8192);
+        pointShadowResolution = std::clamp(pointShadowResolution, 128, 2048);
+        pointShadowFarPlane = std::clamp(pointShadowFarPlane, 1.0f, 500.0f);
         shadowLightAngle = (shadowLightAngle >= 0.1f && shadowLightAngle <= 8.0f) ? shadowLightAngle : 2.0f;
+        cascadeBlend = std::clamp(cascadeBlend, 0.0f, 0.4f);
+        contactShadowLength = std::clamp(contactShadowLength, 0.05f, 2.0f);
         bloomLevels = std::clamp(bloomLevels, 1, 6);
         ssaoRadius = std::clamp(ssaoRadius, 0.01f, 10.0f);
         ssaoStrength = std::clamp(ssaoStrength, 0.0f, 3.0f);
@@ -174,6 +254,20 @@ struct RenderConfig
         iblIntensity = std::max(0.0f, iblIntensity);
         bloomThreshold = std::max(0.0f, bloomThreshold);
         bloomStrength = std::clamp(bloomStrength, 0.0f, 1.0f);
+        godRayIntensity = std::clamp(godRayIntensity, 0.0f, 2.0f);
+        godRayDecay = std::clamp(godRayDecay, 0.5f, 0.995f);
+        anamorphicStrength = std::clamp(anamorphicStrength, 0.0f, 2.0f);
+        motionBloomStrength = std::clamp(motionBloomStrength, 0.0f, 2.0f);
+        contrast = std::clamp(contrast, 0.5f, 2.0f);
+        saturation = std::clamp(saturation, 0.0f, 2.5f);
+        colorTemp = std::clamp(colorTemp, -1.0f, 1.0f);
+        vignette = std::clamp(vignette, 0.0f, 1.0f);
+        rayleighScale = std::clamp(rayleighScale, 0.1f, 3.0f);
+        mieScale = std::clamp(mieScale, 0.0f, 4.0f);
+        aerialPerspective = std::clamp(aerialPerspective, 0.0f, 1.5f);
+        cloudCoverage = std::clamp(cloudCoverage, 0.0f, 1.0f);
+        cloudDensity = std::clamp(cloudDensity, 0.0f, 2.0f);
+        cloudSteps = std::clamp(cloudSteps, 4, 96);
         outlineWidth = std::max(0.0f, outlineWidth);
         toonBands = std::max(1, toonBands);
         posterizeLevels = std::max(1.0f, posterizeLevels);
@@ -193,25 +287,33 @@ struct MaterialParams
     bool doubleSided = false;
 
     // Appended to preserve existing aggregate material initializers.
-    float transmission = 0.0f; // fraction of dielectric diffuse light transmitted
+    float transmission = 0.0f;
     float ior = 1.5f;
-    float thickness = 0.5f; // approximate path length in scene units
-    glm::vec3 attenuationColor{1.0f}; // transmittance at attenuationDistance
+    float thickness = 0.5f;
+    glm::vec3 attenuationColor{1.0f};
     float attenuationDistance = 1.0f;
-    float dispersion = 0.0f; // red/blue IOR offset around green
+    float dispersion = 0.0f;
 
-    bool planarReflection = false; // opt-in horizontal reflector at world y=0
+    bool planarReflection = false;
     float clearcoat = 0.0f;
     float clearcoatRoughness = 0.12f;
     float anisotropy = 0.0f;
-    float anisotropyRotation = 0.0f; // radians
+    float anisotropyRotation = 0.0f;
     glm::vec3 sheenColor{0.0f};
     float sheenRoughness = 0.5f;
     float iridescence = 0.0f;
     float iridescenceIOR = 1.3f;
-    float iridescenceThickness = 400.0f; // nanometers
+    float iridescenceThickness = 400.0f;
 
-    float alphaCutoff = -1.0f; // negative disables alpha testing
+    float alphaCutoff = -1.0f;
+
+    // M11 / advanced shading parameters.
+    float subsurface = 0.0f;
+    glm::vec3 subsurfaceColor{1.0f, 0.35f, 0.2f};
+    float subsurfaceThickness = 0.5f;
+    float parallaxScale = 0.0f;      // > 0 enables steep POM parallax occlusion mapping
+    float interiorMapping = 0.0f;    // > 0 enables pseudo-3D window interior mapping
+    glm::vec3 interiorRooms{3.0f, 3.0f, 1.0f};
 
     bool isTransmissive() const { return transmission > 0.0f; }
     bool isTransparent() const { return opacity < 0.999f || isTransmissive(); }

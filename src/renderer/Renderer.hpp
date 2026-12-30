@@ -21,6 +21,8 @@
 #include <utility>
 #include <vector>
 
+class WorldShowcase;
+
 struct RenderStats
 {
     double cullAndPrepMs = 0.0;
@@ -70,6 +72,7 @@ public:
 
     void resize(int width, int height);
     void setThreadPool(ThreadPool* threadPool);
+    void setWorldShowcase(WorldShowcase* world) { m_worldShowcase = world; }
 
     void render(
         const Scene& scene,
@@ -148,6 +151,7 @@ private:
     Shader m_outlineShader;
     Shader m_blurShader;
     Shader m_postShader;
+    Shader m_postFxShader;
     Shader m_fxaaShader;
 
     ShadowMap m_shadowMap;
@@ -190,6 +194,9 @@ private:
     const Scene* m_lastScene = nullptr;
     std::uint64_t m_renderedShadowVersion = 0;
     glm::mat4 m_lastShadowCameraVP{0.0f};
+    glm::mat4 m_prevCameraVP{1.0f};
+    bool m_hasPrevCameraVP = false;
+    float m_elapsedTimeSec = 0.0f;
     std::array<float, ShadowMap::kCascadeCount> m_cachedCascadeSplits{10.0f, 30.0f, 75.0f};
     std::array<glm::mat4, ShadowMap::kCascadeCount> m_cachedCascadeMatrices{
         glm::mat4(1.0f), glm::mat4(1.0f), glm::mat4(1.0f)
@@ -201,6 +208,7 @@ private:
     std::array<bool, kMaxPointLights> m_pointShadowActive{};
 
     ThreadPool* m_threadPool = nullptr;
+    WorldShowcase* m_worldShowcase = nullptr;
     std::vector<std::size_t> m_visibleIndices;
     std::vector<std::size_t> m_opaqueIndices;
     std::vector<std::size_t> m_transparentIndices;

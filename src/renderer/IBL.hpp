@@ -40,7 +40,18 @@ public:
     void renderSkybox(
         const glm::mat4& view,
         const glm::mat4& projection,
-        float intensity
+        float intensity,
+        bool enableAtmosphere = false,
+        const glm::vec3& sunDirection = glm::vec3(-0.3f, -1.0f, -0.2f),
+        const glm::vec3& sunColor = glm::vec3(1.0f, 0.96f, 0.9f),
+        float rayleighScale = 1.0f,
+        float mieScale = 1.0f,
+        bool enableClouds = false,
+        float cloudCoverage = 0.5f,
+        float cloudDensity = 0.65f,
+        int cloudSteps = 24,
+        float timeSec = 0.0f,
+        float bloomThreshold = 1.0f
     ) const;
 
 private:

@@ -2,13 +2,59 @@
 
 #include <glm/glm.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 
 struct BoundingSphere
 {
     glm::vec3 center{0.0f};
     float radius = 0.0f;
+};
+
+struct AABB
+{
+    glm::vec3 min{-0.5f};
+    glm::vec3 max{0.5f};
+
+    bool valid() const
+    {
+        return min.x <= max.x && min.y <= max.y && min.z <= max.z;
+    }
+
+    glm::vec3 center() const { return (min + max) * 0.5f; }
+    glm::vec3 extents() const { return (max - min) * 0.5f; }
+
+    static AABB fromSphere(const BoundingSphere& s)
+    {
+        return {s.center - glm::vec3(s.radius), s.center + glm::vec3(s.radius)};
+    }
+
+    AABB transformed(const glm::mat4& m) const
+    {
+        const glm::vec3 c = center();
+        const glm::vec3 e = extents();
+        const glm::vec3 worldCenter = glm::vec3(m * glm::vec4(c, 1.0f));
+        const glm::vec3 worldExtent(
+            std::abs(m[0][0]) * e.x + std::abs(m[1][0]) * e.y + std::abs(m[2][0]) * e.z,
+            std::abs(m[0][1]) * e.x + std::abs(m[1][1]) * e.y + std::abs(m[2][1]) * e.z,
+            std::abs(m[0][2]) * e.x + std::abs(m[1][2]) * e.y + std::abs(m[2][2]) * e.z
+        );
+        return {worldCenter - worldExtent, worldCenter + worldExtent};
+    }
+
+    void expand(const glm::vec3& p)
+    {
+        min = glm::min(min, p);
+        max = glm::max(max, p);
+    }
+
+    static AABB empty()
+    {
+        constexpr float inf = std::numeric_limits<float>::max();
+        return {glm::vec3(inf), glm::vec3(-inf)};
+    }
 };
 
 struct Frustum
@@ -48,6 +94,21 @@ struct Frustum
         {
             const float distance = glm::dot(glm::vec3(plane), sphere.center) + plane.w;
             if (distance < -sphere.radius)
+                return false;
+        }
+        return true;
+    }
+
+    bool intersectsAABB(const AABB& box) const
+    {
+        for (const glm::vec4& plane : planes)
+        {
+            const glm::vec3 p(
+                plane.x >= 0.0f ? box.max.x : box.min.x,
+                plane.y >= 0.0f ? box.max.y : box.min.y,
+                plane.z >= 0.0f ? box.max.z : box.min.z
+            );
+            if (glm::dot(glm::vec3(plane), p) + plane.w < 0.0f)
                 return false;
         }
         return true;

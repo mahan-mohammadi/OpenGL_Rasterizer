@@ -5,6 +5,8 @@
 #include "Mesh.hpp"
 #include "Model.hpp"
 #include "RenderConfig.hpp"
+#include "game/CollisionWorld.hpp"
+#include "game/Terrain.hpp"
 
 #include <glm/glm.hpp>
 
@@ -90,6 +92,7 @@ public:
     void clear();
     void replaceWith(Scene&& replacement);
     void loadDefaultDemo();
+    void loadSurvivalWorld();
     void loadShowcaseRealistic();
     void loadShowcaseStylized();
     void loadGallery(bool neon);
@@ -121,8 +124,19 @@ public:
 
     const glm::vec3& suggestedCameraPosition() const;
     const glm::vec3& suggestedCameraTarget() const;
+    void setSuggestedCamera(const glm::vec3& pos, const glm::vec3& target, float farPlane = 600.0f)
+    {
+        m_suggestedCameraPos = pos;
+        m_suggestedCameraTarget = target;
+        m_suggestedFarPlane = farPlane;
+    }
+    const glm::vec3& spawnPosition() const { return m_spawnPosition; }
     float suggestedFarPlane() const;
     float suggestedNearPlane() const { return m_suggestedNearPlane; }
+
+    bool hasCollision() const { return m_collisionWorld.hasGeometry(); }
+    const CollisionWorld& collisionWorld() const { return m_collisionWorld; }
+    const Terrain* terrain() const { return m_terrain.get(); }
 
 private:
     void addDefaultPointLights(const glm::vec3& center, float scale);
@@ -134,7 +148,10 @@ private:
     std::vector<std::unique_ptr<Model>> m_ownedModels;
     std::vector<ScopedTexture> m_ownedTextures;
     std::vector<RenderItem> m_items;
+    std::unique_ptr<Terrain> m_terrain;
+    CollisionWorld m_collisionWorld;
 
+    glm::vec3 m_spawnPosition{0.0f, 0.0f, 0.0f};
     glm::vec3 m_suggestedCameraPos{0.0f, 0.0f, 5.0f};
     glm::vec3 m_suggestedCameraTarget{0.0f, 0.0f, 0.0f};
     float m_suggestedFarPlane = 200.0f;

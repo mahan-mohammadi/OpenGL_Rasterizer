@@ -11,6 +11,7 @@ uniform mat3 uNormalMatrix;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform int uCaptureClip;
+uniform vec4 uClipPlane; // xyz = normal, w = -dot(normal, point)
 
 out vec3 vWorldPos;
 out vec3 vNormal;
@@ -30,7 +31,8 @@ void main()
     vTangent = uNormalMatrix * aTangent;
     vBitangent = uNormalMatrix * aBitangent;
     vViewDepth = -viewPos4.z;
-    // Hardware clipping discards geometry below the horizontal mirror.
-    gl_ClipDistance[0] = uCaptureClip != 0 ? worldPos.y + 0.001 : 1.0;
+
+    // Arbitrary hardware clip plane for generalized planar reflections.
+    gl_ClipDistance[0] = (uCaptureClip != 0) ? (dot(uClipPlane.xyz, worldPos.xyz) + uClipPlane.w + 0.002) : 1.0;
     gl_Position = uProjection * viewPos4;
 }

@@ -34,6 +34,15 @@ SSAO::SSAO(const std::string& assets)
         float t = float((i*5)%m_kernel.size()) / float(m_kernel.size()-1);
         m_kernel[i] = glm::normalize(v) * (0.1f + 0.9f*t*t);
     }
+    // Upload static SSAO sample kernel and constant texture bindings once.
+    m_sample.use();
+    m_sample.setInt("uDepth", 0);
+    m_sample.setInt("uNormal", 1);
+    for (std::size_t i = 0; i < m_kernel.size(); ++i)
+        m_sample.setVec3("uKernel[" + std::to_string(i) + "]", m_kernel[i]);
+    m_blur.use();
+    m_blur.setInt("uAO", 0);
+    m_blur.setInt("uNormal", 1);
 }
 bool SSAO::valid() const { return m_geometry.isValid() && m_sample.isValid() && m_blur.isValid(); }
 void SSAO::resize(int w, int h) {
@@ -70,17 +79,19 @@ void SSAO::evaluate(const glm::mat4& projection, float radius, float strength, i
     glViewport(0, 0, (m_width+1)/2, (m_height+1)/2);
     glBindVertexArray(m_vao.get());
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo[0].get());
-    m_sample.use(); m_sample.setInt("uDepth", 0); m_sample.setInt("uNormal", 1);
-    m_sample.setMat4("uProjection", projection); m_sample.setMat4("uInvProjection", glm::inverse(projection));
-    m_sample.setFloat("uRadius", radius); m_sample.setFloat("uStrength", strength);
-    m_sample.setInt("uSamples", std::clamp(samples,4,16));
-    for (std::size_t i=0; i<m_kernel.size(); ++i)
-        m_sample.setVec3("uKernel[" + std::to_string(i) + "]", m_kernel[i]);
-    bind(0,m_depth.get()); bind(1,m_normal.get()); glDrawArrays(GL_TRIANGLES,0,3);
+    m_sample.use();
+    m_sample.setMat4("uProjection", projection);
+    m_sample.setMat4("uInvProjection", glm::inverse(projection));
+    m_sample.setFloat("uRadius", radius);
+    m_sample.setFloat("uStrength", strength);
+    m_sample.setInt("uSamples", std::clamp(samples, 4, 16));
+    bind(0, m_depth.get()); bind(1, m_normal.get());
+    glDrawArrays(GL_TRIANGLES, 0, 3);
     glBindFramebuffer(GL_FRAMEBUFFER, m_fbo[1].get());
-    m_blur.use(); m_blur.setInt("uAO",0); m_blur.setInt("uNormal",1);
+    m_blur.use();
     m_blur.setInt("uFilterRadius", samples <= 12 ? 1 : 2);
-    bind(0,m_ao[0].get()); glDrawArrays(GL_TRIANGLES,0,3);
-    bind(1,0); bind(0,0); glBindVertexArray(0);
-    glBindFramebuffer(GL_FRAMEBUFFER,0); glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE);
+    bind(0, m_ao[0].get());
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    bind(1, 0); bind(0, 0); glBindVertexArray(0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0); glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE);
 }

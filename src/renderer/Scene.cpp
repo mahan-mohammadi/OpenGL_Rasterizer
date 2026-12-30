@@ -41,13 +41,14 @@ namespace
         item.worldBounds.radius = item.localBounds.radius * maxScale;
     }
 
-    ScopedTexture createRGBTexture2D(int size, const std::vector<unsigned char>& rgb)
+    ScopedTexture createRGBTexture2D(int size, const std::vector<unsigned char>& rgb, bool srgb = false)
     {
         ScopedTexture tex;
         glGenTextures(1, tex.ptr());
         glBindTexture(GL_TEXTURE_2D, tex.get());
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
+        const GLint internalFormat = srgb ? GL_SRGB8 : GL_RGB;
+        glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE, rgb.data());
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -180,6 +181,7 @@ void Scene::replaceWith(Scene&& replacement)
 {
     const auto previous = m_shadowVersion;
     *this = std::move(replacement);
+    m_collisionWorld.setTerrain(m_terrain.get());
     m_shadowVersion = previous + 1;
 }
 
@@ -187,6 +189,9 @@ void Scene::clear()
 {
     m_reflectionProbe.reset();
     m_importedBounds.reset();
+    m_collisionWorld.clear();
+    m_terrain.reset();
+    m_spawnPosition = glm::vec3(0.0f);
     m_suggestedNearPlane = 0.1f;
     m_items.clear();
     m_pointLights.clear();
@@ -285,6 +290,313 @@ void Scene::loadDefaultDemo()
     markShadowsDirty();
 }
 
+void Scene::loadSurvivalWorld()
+{
+    clear();
+
+    TerrainConfig terrainCfg;
+    terrainCfg.worldSize = 128.0f;
+    terrainCfg.resolution = 128;
+    terrainCfg.clearingRadius = 14.0f;
+    terrainCfg.maxHeight = 14.0f;
+    terrainCfg.uvTiling = 1.0f;
+    m_terrain = std::make_unique<Terrain>(terrainCfg);
+    m_collisionWorld.setTerrain(m_terrain.get(), 3.0f);
+
+    // Build procedural terrain PBR textures (clamped edges so world map doesn't seam)
+    auto createTerrainTex = [](int size, const std::vector<unsigned char>& rgb, bool srgb = false) -> ScopedTexture
+    {
+        ScopedTexture tex = createRGBTexture2D(size, rgb, srgb);
+        glBindTexture(GL_TEXTURE_2D, tex.get());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        return tex;
+    };
+
+    ScopedTexture terrainAlbedo = createTerrainTex(512, m_terrain->generateAlbedoTexture(512), true);
+    ScopedTexture terrainMR = createTerrainTex(256, m_terrain->generateMetallicRoughnessTexture(256), false);
+    ScopedTexture terrainNormal = createTerrainTex(256, m_terrain->generateNormalTexture(256), false);
+
+    const std::vector<Texture> terrainTextures = {
+        {terrainAlbedo.get(), "texture_diffuse"},
+        {terrainNormal.get(), "texture_normal"},
+        {terrainMR.get(), "texture_metallicRoughness"}
+    };
+    m_ownedTextures.push_back(std::move(terrainAlbedo));
+    m_ownedTextures.push_back(std::move(terrainNormal));
+    m_ownedTextures.push_back(std::move(terrainMR));
+
+    auto registerMesh = [&](std::unique_ptr<Mesh> m) -> const Mesh*
+    {
+        const Mesh* ptr = m.get();
+        m_ownedMeshes.push_back(std::move(m));
+        return ptr;
+    };
+
+    auto addStatic = [&](const Mesh* mesh, const glm::vec3& pos, const MaterialParams& mat,
+                         float radius, bool castsShadow = true,
+                         const glm::vec3& rotAxis = {0.0f, 1.0f, 0.0f}, float rotDeg = 0.0f)
+    {
+        RenderItem item;
+        item.mesh = mesh;
+        item.basePosition = pos;
+        item.rotationAxis = rotAxis;
+        item.initialAngleDeg = rotDeg;
+        item.material = mat;
+        item.localBounds = BoundingSphere{glm::vec3(0.0f), radius};
+        item.castsShadow = castsShadow;
+        item.isStatic = true;
+        updateItemTransform(item, 0.0f);
+        m_items.push_back(item);
+    };
+
+    auto addStaticScaled = [&](const Mesh* mesh, const glm::vec3& pos, const glm::vec3& scale,
+                               const MaterialParams& mat, float localRadius, bool castsShadow = true,
+                               float rotYDeg = 0.0f)
+    {
+        RenderItem item;
+        item.mesh = mesh;
+        item.material = mat;
+        item.castsShadow = castsShadow;
+        item.isStatic = true;
+
+        glm::mat4 model(1.0f);
+        model = glm::translate(model, pos);
+        if (rotYDeg != 0.0f)
+            model = glm::rotate(model, glm::radians(rotYDeg), glm::vec3(0.0f, 1.0f, 0.0f));
+        model = glm::scale(model, scale);
+        item.transform = model;
+        item.normalMatrix = glm::mat3(glm::transpose(glm::inverse(model)));
+        item.localBounds = BoundingSphere{glm::vec3(0.0f), localRadius};
+        const float maxScale = std::max({scale.x, scale.y, scale.z});
+        item.worldBounds = BoundingSphere{pos, localRadius * maxScale};
+        m_items.push_back(item);
+    };
+
+    // Terrain mesh
+    const Mesh* terrainMesh = registerMesh(m_terrain->buildMesh(terrainTextures));
+    MaterialParams terrainMat;
+    terrainMat.albedo = glm::vec3(1.0f);
+    terrainMat.metallic = 0.0f;
+    terrainMat.roughness = 1.0f;
+    addStatic(terrainMesh, glm::vec3(0.0f), terrainMat, m_terrain->halfSize() * 1.5f, false);
+
+    // Reusable procedural meshes for trees, rocks, ruins, shelter, crates, campfire
+    const Mesh* trunkMesh = registerMesh(Geometry::createCylinder(0.28f, 3.4f, 10));
+    const Mesh* canopyLowMesh = registerMesh(Geometry::createCrystal(1.85f, 3.0f, 8));
+    const Mesh* canopyMidMesh = registerMesh(Geometry::createCrystal(1.40f, 2.5f, 8));
+    const Mesh* canopyTopMesh = registerMesh(Geometry::createCrystal(0.92f, 2.0f, 8));
+    const Mesh* rockMesh = registerMesh(Geometry::createSphere(1.0f, 12, 16));
+    const Mesh* unitBoxMesh = registerMesh(Geometry::createBox(glm::vec3(0.5f)));
+    const Mesh* pillarMesh = registerMesh(Geometry::createCylinder(0.32f, 1.6f, 10));
+    const Mesh* monolithMesh = registerMesh(Geometry::createCylinder(0.85f, 5.2f, 8));
+    const Mesh* monolithCapMesh = registerMesh(Geometry::createCrystal(0.95f, 2.2f, 8));
+    const Mesh* flameMesh = registerMesh(Geometry::createCrystal(0.28f, 0.72f, 6));
+    const Mesh* logMesh = registerMesh(Geometry::createCylinder(0.11f, 1.15f, 8));
+
+    // Shared survival materials
+    const MaterialParams barkMat{{0.24f, 0.16f, 0.10f}, 0.0f, 0.92f, 1.0f};
+    const MaterialParams pineDarkMat{{0.10f, 0.24f, 0.11f}, 0.0f, 0.88f, 1.0f};
+    const MaterialParams pineMidMat{{0.14f, 0.30f, 0.13f}, 0.0f, 0.85f, 1.0f};
+    const MaterialParams rockMat{{0.36f, 0.35f, 0.33f}, 0.0f, 0.90f, 1.0f};
+    const MaterialParams woodMat{{0.42f, 0.27f, 0.15f}, 0.0f, 0.82f, 1.0f};
+    const MaterialParams darkWoodMat{{0.26f, 0.17f, 0.10f}, 0.0f, 0.88f, 1.0f};
+    const MaterialParams stoneSlabMat{{0.48f, 0.46f, 0.42f}, 0.0f, 0.84f, 1.0f};
+    const MaterialParams emberMat{
+        {1.0f, 0.55f, 0.15f}, 0.0f, 0.3f, 1.0f, {1.0f, 0.7f, 0.3f}, 0.2f, {4.5f, 1.6f, 0.25f}
+    };
+    const MaterialParams beaconMat{
+        {0.25f, 0.88f, 1.0f}, 0.1f, 0.2f, 1.0f, {0.6f, 0.95f, 1.0f}, 0.6f, {0.4f, 2.2f, 3.6f}
+    };
+
+    // 1. Central campfire landmark at (0, h, 0)
+    const float campY = m_terrain->heightAt(0.0f, 0.0f);
+    for (int i = 0; i < 8; ++i)
+    {
+        const float angle = glm::radians(static_cast<float>(i) * 45.0f);
+        const float rx = std::cos(angle) * 0.95f;
+        const float rz = std::sin(angle) * 0.95f;
+        const float ry = m_terrain->heightAt(rx, rz);
+        addStaticScaled(rockMesh, {rx, ry + 0.08f, rz}, {0.26f, 0.18f, 0.24f}, rockMat, 1.0f, true, angle * 57.3f);
+    }
+    m_collisionWorld.addCylinder({0.0f, campY - 0.2f, 0.0f}, 0.75f, 0.65f);
+    addStatic(logMesh, {0.0f, campY + 0.12f, 0.0f}, darkWoodMat, 0.7f, true, {1.0f, 0.0f, 0.3f}, 82.0f);
+    addStatic(logMesh, {0.0f, campY + 0.14f, 0.0f}, darkWoodMat, 0.7f, true, {0.3f, 0.0f, -1.0f}, 82.0f);
+    {
+        RenderItem flame;
+        flame.mesh = flameMesh;
+        flame.basePosition = {0.0f, campY + 0.48f, 0.0f};
+        flame.rotationAxis = {0.0f, 1.0f, 0.0f};
+        flame.angularSpeedDeg = 55.0f;
+        flame.bobAmplitude = 0.06f;
+        flame.bobFrequency = 6.5f;
+        flame.material = emberMat;
+        flame.localBounds = BoundingSphere{glm::vec3(0.0f), 0.6f};
+        flame.castsShadow = false;
+        flame.isStatic = false;
+        updateItemTransform(flame, 0.0f);
+        m_items.push_back(flame);
+    }
+
+    // 2. Wooden survival shelter near (-7.5, -2.5) with solid AABB walls & overhead roof (ceiling collision)
+    auto addSolidBox = [&](const glm::vec3& center, const glm::vec3& size, const MaterialParams& mat)
+    {
+        constexpr float kUnitBoxLocalRadius = 0.8660254f; // length(vec3(0.5))
+        addStaticScaled(unitBoxMesh, center, size, mat, kUnitBoxLocalRadius, true);
+        m_collisionWorld.addBoxFromCenter(center, size * 0.5f);
+    };
+
+    const float shelterX = -7.5f;
+    const float shelterZ = -2.5f;
+    const float shelterBaseY = m_terrain->heightAt(shelterX, shelterZ);
+    // Floor deck slightly elevated above terrain
+    addSolidBox({shelterX, shelterBaseY + 0.08f, shelterZ}, {4.8f, 0.24f, 4.4f}, woodMat);
+    // Back wall (-Z)
+    addSolidBox({shelterX, shelterBaseY + 1.45f, shelterZ - 2.05f}, {4.8f, 2.5f, 0.30f}, darkWoodMat);
+    // West side wall (-X)
+    addSolidBox({shelterX - 2.25f, shelterBaseY + 1.45f, shelterZ}, {0.30f, 2.5f, 4.1f}, darkWoodMat);
+    // East front corner posts leaving wide doorway toward campfire
+    addSolidBox({shelterX + 2.25f, shelterBaseY + 1.45f, shelterZ - 1.95f}, {0.32f, 2.5f, 0.32f}, darkWoodMat);
+    addSolidBox({shelterX + 2.25f, shelterBaseY + 1.45f, shelterZ + 1.95f}, {0.32f, 2.5f, 0.32f}, darkWoodMat);
+    // Overhead roof slab (bottom at ~2.70m above floor -> safe standing height, blocks jump)
+    addSolidBox({shelterX, shelterBaseY + 2.82f, shelterZ}, {5.2f, 0.26f, 4.8f}, woodMat);
+    // Supply crates outside shelter (step-up & jumpable)
+    addSolidBox({shelterX + 3.4f, m_terrain->heightAt(shelterX + 3.4f, shelterZ + 1.2f) + 0.35f, shelterZ + 1.2f},
+                {0.9f, 0.7f, 0.9f}, woodMat);
+    addSolidBox({shelterX + 3.5f, m_terrain->heightAt(shelterX + 3.5f, shelterZ + 0.1f) + 0.52f, shelterZ + 0.1f},
+                {0.85f, 1.05f, 0.85f}, darkWoodMat);
+
+    // 3. Stone jump/step platform course east of the clearing for testing jumping & landing
+    for (int i = 0; i < 3; ++i)
+    {
+        const float px = 6.2f + static_cast<float>(i) * 2.15f;
+        const float pz = 1.5f - static_cast<float>(i) * 0.6f;
+        const float baseY = m_terrain->heightAt(px, pz);
+        const float slabH = 0.50f + static_cast<float>(i) * 0.45f;
+        addSolidBox({px, baseY + slabH * 0.5f, pz}, {1.6f, slabH, 1.6f}, stoneSlabMat);
+    }
+
+    // 4. Stone trail markers leading north up the hillside to the hilltop monolith landmark
+    for (int i = 0; i < 5; ++i)
+    {
+        const float tz = -7.0f - static_cast<float>(i) * 5.2f;
+        const float side = (i % 2 == 0) ? -2.2f : 2.2f;
+        const float tx = side + std::sin(tz * 0.12f) * 0.8f;
+        const float ty = m_terrain->heightAt(tx, tz);
+        addStatic(pillarMesh, {tx, ty + 0.7f, tz}, stoneSlabMat, 1.0f, true);
+        m_collisionWorld.addCylinder({tx, ty - 0.3f, tz}, 0.32f, 1.85f);
+    }
+
+    // 5. Hilltop monolith landmark at (0, h, -34)
+    const float monoY = m_terrain->heightAt(0.0f, -34.0f);
+    addStatic(monolithMesh, {0.0f, monoY + 2.4f, -34.0f}, stoneSlabMat, 3.0f, true);
+    m_collisionWorld.addCylinder({0.0f, monoY - 0.5f, -34.0f}, 0.88f, 5.6f);
+    {
+        RenderItem cap;
+        cap.mesh = monolithCapMesh;
+        cap.basePosition = {0.0f, monoY + 6.3f, -34.0f};
+        cap.rotationAxis = {0.0f, 1.0f, 0.0f};
+        cap.angularSpeedDeg = 20.0f;
+        cap.bobAmplitude = 0.22f;
+        cap.bobFrequency = 1.6f;
+        cap.material = beaconMat;
+        cap.localBounds = BoundingSphere{glm::vec3(0.0f), 1.6f};
+        cap.castsShadow = false;
+        cap.isStatic = false;
+        updateItemTransform(cap, 0.0f);
+        m_items.push_back(cap);
+    }
+
+    // 6. Deterministic forest of pine trees with trunk colliders
+    auto pseudoRand = [](unsigned int seed) -> float
+    {
+        seed = (seed ^ 61u) ^ (seed >> 16u);
+        seed *= 9u;
+        seed = seed ^ (seed >> 4u);
+        seed *= 0x27d4eb2du;
+        seed = seed ^ (seed >> 15u);
+        return static_cast<float>(seed & 0x00FFFFFFu) / static_cast<float>(0x01000000u);
+    };
+
+    for (unsigned int i = 0; i < 64; ++i)
+    {
+        const float a = pseudoRand(i * 17u + 3u) * glm::two_pi<float>();
+        const float r = 13.0f + pseudoRand(i * 31u + 7u) * 44.0f;
+        const float tx = std::cos(a) * r;
+        const float tz = std::sin(a) * r;
+
+        // Keep central clearing, north trail, shelter, jump course, and monolith open
+        if (std::hypot(tx, tz) < 12.5f) continue;
+        if (tz < -3.0f && tz > -38.0f && std::abs(tx) < 4.5f) continue;
+        if (std::hypot(tx - shelterX, tz - shelterZ) < 6.5f) continue;
+        if (std::hypot(tx - 8.5f, tz - 1.0f) < 5.5f) continue;
+        if (std::hypot(tx, tz + 34.0f) < 5.0f) continue;
+
+        const float scale = 0.85f + pseudoRand(i * 47u + 11u) * 0.55f;
+        const float ty = m_terrain->heightAt(tx, tz);
+        const float trunkH = 3.4f * scale;
+        const float trunkR = 0.28f * scale;
+
+        addStaticScaled(trunkMesh, {tx, ty + trunkH * 0.48f, tz}, {scale, scale, scale}, barkMat, 2.0f, true);
+        addStaticScaled(canopyLowMesh, {tx, ty + 2.85f * scale, tz}, {scale, scale, scale}, pineDarkMat, 2.5f, true, static_cast<float>(i * 37u));
+        addStaticScaled(canopyMidMesh, {tx, ty + 4.35f * scale, tz}, {scale, scale, scale}, pineMidMat, 2.0f, true, static_cast<float>(i * 53u));
+        addStaticScaled(canopyTopMesh, {tx, ty + 5.65f * scale, tz}, {scale, scale, scale}, pineDarkMat, 1.5f, true, static_cast<float>(i * 19u));
+
+        m_collisionWorld.addCylinder({tx, ty - 0.5f, tz}, trunkR + 0.05f, trunkH + 0.5f);
+    }
+
+    // 7. Scattered boulders with cylinder collision
+    for (unsigned int i = 0; i < 22; ++i)
+    {
+        const float a = pseudoRand(i * 59u + 19u) * glm::two_pi<float>();
+        const float r = 10.5f + pseudoRand(i * 71u + 23u) * 42.0f;
+        const float bx = std::cos(a) * r;
+        const float bz = std::sin(a) * r;
+
+        if (std::hypot(bx, bz) < 9.5f) continue;
+        if (bz < -3.0f && bz > -37.0f && std::abs(bx) < 3.8f) continue;
+        if (std::hypot(bx - shelterX, bz - shelterZ) < 5.8f) continue;
+        if (std::hypot(bx, bz + 34.0f) < 4.5f) continue;
+
+        const float rx = 0.65f + pseudoRand(i * 83u + 5u) * 0.95f;
+        const float ry = 0.48f + pseudoRand(i * 97u + 13u) * 0.72f;
+        const float rz = 0.65f + pseudoRand(i * 101u + 29u) * 0.95f;
+        const float by = m_terrain->heightAt(bx, bz);
+
+        addStaticScaled(rockMesh, {bx, by + ry * 0.35f, bz}, {rx, ry, rz}, rockMat, 1.0f, true, static_cast<float>(i * 41u));
+        m_collisionWorld.addCylinder({bx, by - 0.4f, bz}, std::max(rx, rz) * 0.85f, ry * 1.35f);
+    }
+
+    // Lighting: warm late-afternoon sunlight + campfire & hilltop beacon point lights
+    m_directionalLight.direction = glm::normalize(glm::vec3(-0.52f, -0.72f, -0.45f));
+    m_directionalLight.color = glm::vec3(1.0f, 0.93f, 0.82f);
+    m_directionalLight.intensity = 2.6f;
+    m_directionalLight.shadowCenter = glm::vec3(0.0f, 1.0f, -6.0f);
+    m_directionalLight.shadowOrthoHalfExtent = 32.0f;
+    m_directionalLight.shadowDistance = 42.0f;
+    m_directionalLight.shadowNearPlane = 2.0f;
+    m_directionalLight.shadowFarPlane = 95.0f;
+    m_directionalLight.cascadeMaxDistance = 72.0f;
+
+    m_pointLights = {
+        {{0.0f, campY + 1.05f, 0.0f},   {1.0f, 0.56f, 0.20f}, 14.0f, true},
+        {{0.0f, monoY + 6.5f, -34.0f},  {0.25f, 0.78f, 1.0f}, 18.0f, false}
+    };
+
+    // Valid starting position on the clearing south of the campfire, facing north toward the monolith
+    const float spawnX = 0.0f;
+    const float spawnZ = 9.5f;
+    const float spawnY = m_terrain->heightAt(spawnX, spawnZ);
+    m_spawnPosition = glm::vec3(spawnX, spawnY, spawnZ);
+    m_suggestedCameraPos = m_spawnPosition + glm::vec3(0.0f, 1.62f, 0.0f);
+    m_suggestedCameraTarget = glm::vec3(0.0f, campY + 1.3f, 0.0f);
+    m_suggestedNearPlane = 0.1f;
+    m_suggestedFarPlane = 240.0f;
+
+    markShadowsDirty();
+}
+
 void Scene::loadShowcaseRealistic()
 {
     clear();
@@ -334,9 +646,9 @@ void Scene::loadShowcaseRealistic()
         }
     }
 
-    ScopedTexture floorAlbedo = createRGBTexture2D(texSize, albedoData);
-    ScopedTexture floorNormal = createRGBTexture2D(texSize, normalData);
-    ScopedTexture floorMR = createRGBTexture2D(texSize, mrData);
+    ScopedTexture floorAlbedo = createRGBTexture2D(texSize, albedoData, true);
+    ScopedTexture floorNormal = createRGBTexture2D(texSize, normalData, false);
+    ScopedTexture floorMR = createRGBTexture2D(texSize, mrData, false);
 
     const std::vector<Texture> floorTextures = {
         {floorAlbedo.get(), "texture_diffuse"},

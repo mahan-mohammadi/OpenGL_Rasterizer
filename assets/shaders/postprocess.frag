@@ -7,15 +7,31 @@ uniform sampler2D uSceneTexture;
 uniform sampler2D uBloomTexture;
 uniform sampler2D uBrightTexture;
 uniform sampler2DArray uShadowMap;
+uniform sampler2D uAOTexture;
+uniform sampler2D uGodRaysTexture;
+uniform sampler2D uAnamorphicTexture;
+uniform sampler2D uMotionBloomTexture;
+
 uniform float uExposure;
+uniform int uToneMapMode; // 0 = ACES, 1 = AgX
 uniform int uEnableBloom;
 uniform float uBloomStrength;
 uniform int uBloomPyramid;
 uniform float uBloomNormalization;
+uniform int uEnableGodRays;
+uniform float uGodRayIntensity;
+uniform int uEnableAnamorphic;
+uniform float uAnamorphicStrength;
+uniform int uEnableMotionBloom;
+uniform float uMotionBloomStrength;
+uniform int uColorGradePreset; // 0 Neutral, 1 TealOrange, 2 MoodyFilm, 3 GoldenHour
+uniform float uContrast;
+uniform float uSaturation;
+uniform float uColorTemp;
+uniform float uVignette;
 uniform int uEnablePosterize;
 uniform float uPosterizeLevels;
 uniform int uDebugView;
-uniform sampler2D uAOTexture;
 uniform int uHasAOTexture;
 
 vec3 acesToneMap(vec3 x)
@@ -28,44 +44,131 @@ vec3 acesToneMap(vec3 x)
     return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
 }
 
+// AgX approximation (Troy Sobotka / Blender 4.0 style punchy curve).
+vec3 agxDefaultContrastApprox(vec3 x)
+{
+    vec3 x2 = x * x;
+    vec3 x4 = x2 * x2;
+    return + 15.5     * x4 * x2
+           - 40.14    * x4 * x
+           + 31.96    * x4
+           - 6.868    * x2 * x
+           + 0.4298   * x2
+           + 0.1191   * x
+           - 0.00232;
+}
+
+vec3 agxToneMap(vec3 color)
+{
+    const mat3 agxIn = mat3(
+        0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+        0.0784335999999992, 0.878468636469772, 0.0784336,
+        0.0792237451477643, 0.0791661274605434, 0.879142973793104
+    );
+    const mat3 agxOut = mat3(
+        1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+        -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+        -0.0990297440797205, -0.0989611768448433, 1.15107367264116
+    );
+    color = max(color, vec3(1e-6));
+    color = agxIn * color;
+    color = clamp(log2(color), -12.47393, 4.026069);
+    color = (color - (-12.47393)) / (4.026069 - (-12.47393));
+    color = agxDefaultContrastApprox(color);
+    // Punchy look
+    float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    color = pow(max(color, vec3(0.0)), vec3(1.12));
+    color = mix(vec3(lum), color, 1.15);
+    color = agxOut * color;
+    return clamp(pow(max(color, vec3(0.0)), vec3(2.2)), 0.0, 1.0);
+}
+
+vec3 linearToSRGB(vec3 c)
+{
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return mix(lo, hi, step(vec3(0.0031308), c));
+}
+
+vec3 applyColorGrading(vec3 c)
+{
+    float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+
+    // White balance temperature shift.
+    vec3 warm = vec3(1.0 + 0.14 * uColorTemp, 1.0 + 0.03 * uColorTemp, 1.0 - 0.16 * uColorTemp);
+    c *= clamp(warm, 0.5, 1.5);
+
+    // Preset lift/gamma/gain looks.
+    if (uColorGradePreset == 1) // Teal & Orange
+    {
+        vec3 shadowTint = vec3(0.90, 1.02, 1.12);
+        vec3 highlightTint = vec3(1.12, 1.01, 0.88);
+        c *= mix(shadowTint, highlightTint, smoothstep(0.15, 0.80, luma));
+        c = mix(vec3(luma), c, 1.12);
+    }
+    else if (uColorGradePreset == 2) // Moody Film
+    {
+        c = c * 0.94 + vec3(0.015, 0.02, 0.03);
+        c = mix(vec3(luma), c, 0.82);
+        c = pow(max(c, vec3(0.0)), vec3(1.08));
+    }
+    else if (uColorGradePreset == 3) // Golden Hour
+    {
+        vec3 shadowTint = vec3(0.95, 0.90, 1.04);
+        vec3 highlightTint = vec3(1.16, 1.03, 0.80);
+        c *= mix(shadowTint, highlightTint, smoothstep(0.1, 0.75, luma));
+        c = mix(vec3(luma), c, 1.15);
+    }
+
+    // Contrast & saturation controls.
+    float contrast = (uContrast > 0.0) ? uContrast : 1.0;
+    float sat = (uSaturation > 0.0) ? uSaturation : 1.0;
+    c = (c - 0.18) * contrast + 0.18;
+    c = max(c, vec3(0.0));
+    luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = max(mix(vec3(luma), c, sat), vec3(0.0));
+
+    // Subtle cinematic vignette.
+    if (uVignette > 0.0)
+    {
+        vec2 p = vTexCoord * 2.0 - 1.0;
+        float vig = 1.0 - dot(p, p) * uVignette * 0.45;
+        c *= clamp(vig, 0.0, 1.0);
+    }
+    return c;
+}
+
 void main()
 {
-    if (uDebugView == 5) {
-        FragColor = vec4(vec3(uHasAOTexture != 0 ? texture(uAOTexture,vTexCoord).r : 1.0),1.0);
+    if (uDebugView == 5)
+    {
+        FragColor = vec4(vec3(uHasAOTexture != 0 ? texture(uAOTexture, vTexCoord).r : 1.0), 1.0);
         return;
     }
     if (uDebugView == 1)
     {
-        // Normal visualization (already encoded in [0, 1])
         FragColor = vec4(texture(uSceneTexture, vTexCoord).rgb, 1.0);
         return;
     }
-
     if (uDebugView == 2)
     {
-        // Cascaded shadow map depth inspection (cascades 0 | 1 | 2 side by side)
         int cascade = clamp(int(floor(vTexCoord.x * 3.0)), 0, 2);
         vec2 subUv = vec2(fract(vTexCoord.x * 3.0), vTexCoord.y);
         float depth = texture(uShadowMap, vec3(subUv, float(cascade))).r;
         FragColor = vec4(vec3(depth), 1.0);
         return;
     }
-
     if (uDebugView == 3)
     {
-        // HDR color buffer inspection (exposed without bloom, ACES, or posterize)
         vec3 hdrRaw = texture(uSceneTexture, vTexCoord).rgb * uExposure;
-        vec3 display = pow(clamp(hdrRaw, 0.0, 1.0), vec3(1.0 / 2.2));
-        FragColor = vec4(display, 1.0);
+        FragColor = vec4(linearToSRGB(hdrRaw), 1.0);
         return;
     }
-
     if (uDebugView == 4)
     {
-        // Bloom bright-pass buffer inspection
         vec3 bright = texture(uBrightTexture, vTexCoord).rgb;
-        vec3 display = pow(clamp(bright, 0.0, 1.0), vec3(1.0 / 2.2));
-        FragColor = vec4(display, 1.0);
+        FragColor = vec4(linearToSRGB(bright), 1.0);
         return;
     }
 
@@ -80,8 +183,18 @@ void main()
             hdrColor = mix(hdrColor, bloomColor, uBloomStrength);
     }
 
-    vec3 mapped = acesToneMap(hdrColor * uExposure);
-    mapped = pow(mapped, vec3(1.0 / 2.2));
+    if (uEnableGodRays != 0)
+        hdrColor += texture(uGodRaysTexture, vTexCoord).rgb * uGodRayIntensity;
+
+    if (uEnableAnamorphic != 0)
+        hdrColor += texture(uAnamorphicTexture, vTexCoord).rgb * uAnamorphicStrength;
+
+    if (uEnableMotionBloom != 0)
+        hdrColor += texture(uMotionBloomTexture, vTexCoord).rgb * uMotionBloomStrength;
+
+    hdrColor = applyColorGrading(hdrColor * uExposure);
+    vec3 mapped = (uToneMapMode == 1) ? agxToneMap(hdrColor) : acesToneMap(hdrColor);
+    mapped = linearToSRGB(mapped);
 
     if (uEnablePosterize != 0)
         mapped = floor(mapped * uPosterizeLevels + 0.5) / uPosterizeLevels;

@@ -1,4 +1,5 @@
 #include "Renderer.hpp"
+#include "world/WorldShowcase.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 
@@ -43,6 +44,7 @@ Renderer::Renderer(
       m_outlineShader(assetDirectory + "/shaders/outline.vert", assetDirectory + "/shaders/outline.frag"),
       m_blurShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/blur.frag"),
       m_postShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/postprocess.frag"),
+      m_postFxShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/post_fx.frag"),
       m_fxaaShader(assetDirectory + "/shaders/fullscreen.vert", assetDirectory + "/shaders/fxaa.frag"),
       m_shadowMap(2048),
       m_pointShadowMaps{PointShadowMap(512), PointShadowMap(512), PointShadowMap(512), PointShadowMap(512)},
@@ -391,9 +393,41 @@ void Renderer::render(
         m_stats.drawCalls += m_opaqueIndices.size();
     }
 
+    if (m_worldShowcase && m_worldShowcase->isInitialized())
+    {
+        const auto& dl = scene.directionalLight();
+        m_worldShowcase->render(
+            camera,
+            view,
+            projection,
+            dl.direction,
+            dl.color,
+            dl.intensity,
+            safeConfig,
+            m_shadowMap.depthTexture(),
+            m_cachedCascadeMatrices,
+            m_cachedCascadeSplits
+        );
+        m_stats.drawCalls += 8;
+    }
+
     if (safeConfig.enableSkybox && safeConfig.debugView == DebugViewMode::None)
     {
-        m_ibl.renderSkybox(view, projection, safeConfig.iblIntensity);
+        const auto& dl = scene.directionalLight();
+        m_ibl.renderSkybox(
+            view, projection, safeConfig.iblIntensity,
+            safeConfig.enableAtmosphere,
+            dl.direction,
+            dl.color,
+            safeConfig.rayleighScale,
+            safeConfig.mieScale,
+            safeConfig.enableClouds,
+            safeConfig.cloudCoverage,
+            safeConfig.cloudDensity,
+            safeConfig.cloudSteps,
+            m_elapsedTimeSec,
+            safeConfig.bloomThreshold
+        );
         ++m_stats.drawCalls;
     }
 
@@ -461,13 +495,54 @@ void Renderer::render(
 
     m_gpuProfiler.endPass(GpuProfiler::Transparency);
     const auto postStart = Clock::now();
+    // Compute screen-space sun position for crepuscular god rays.
+    glm::vec2 sunScreenUV(0.5f, 0.5f);
+    float sunVisible = 0.0f;
+    {
+        const glm::vec3 sunDir = -glm::normalize(scene.directionalLight().direction);
+        const glm::vec3 sunWorld = camera.getPosition() + sunDir * 500.0f;
+        const glm::vec4 sunClip = projection * view * glm::vec4(sunWorld, 1.0f);
+        if (sunClip.w > 0.0f)
+        {
+            const glm::vec3 sunNDC = glm::vec3(sunClip) / sunClip.w;
+            sunScreenUV = glm::vec2(sunNDC.x, sunNDC.y) * 0.5f + 0.5f;
+            const float dx = std::max(0.0f, std::abs(sunScreenUV.x - 0.5f) - 0.5f);
+            const float dy = std::max(0.0f, std::abs(sunScreenUV.y - 0.5f) - 0.5f);
+            const float edgeFade = 1.0f - std::clamp(std::sqrt(dx * dx + dy * dy) * 1.8f, 0.0f, 1.0f);
+            const float forwardFade = std::clamp(glm::dot(camera.getFront(), sunDir) * 2.0f + 0.2f, 0.0f, 1.0f);
+            sunVisible = edgeFade * forwardFade;
+        }
+    }
+    // Compute camera velocity screen-space direction for motion bloom.
+    glm::vec2 motionDir(0.0f, 0.0f);
+    const glm::mat4 curVP = projection * view;
+    if (m_hasPrevCameraVP)
+    {
+        const glm::vec3 focusPt = camera.getPosition() + camera.getFront() * 10.0f;
+        const glm::vec4 cCur = curVP * glm::vec4(focusPt, 1.0f);
+        const glm::vec4 cPrev = m_prevCameraVP * glm::vec4(focusPt, 1.0f);
+        if (cCur.w > 0.0f && cPrev.w > 0.0f)
+        {
+            const glm::vec2 ndcCur(cCur.x / cCur.w, cCur.y / cCur.w);
+            const glm::vec2 ndcPrev(cPrev.x / cPrev.w, cPrev.y / cPrev.w);
+            motionDir = (ndcCur - ndcPrev) * 0.5f;
+        }
+    }
+    m_prevCameraVP = curVP;
+    m_hasPrevCameraVP = true;
+    m_elapsedTimeSec += 1.0f / 60.0f;
+
     m_postProcessor.endScenePassAndRender(
         safeConfig,
         m_blurShader,
         m_postShader,
         m_fxaaShader,
         m_shadowMap.depthTexture(),
-        m_ssaoActive ? m_ssao.texture() : 0
+        m_ssaoActive ? m_ssao.texture() : 0,
+        &m_postFxShader,
+        sunScreenUV,
+        sunVisible,
+        motionDir
     );
     if (safeConfig.enableBloom && safeConfig.debugView == DebugViewMode::None)
         m_stats.drawCalls += safeConfig.bloomPyramid ? 2 * safeConfig.bloomLevels - 1 : 10;
@@ -909,6 +984,12 @@ void Renderer::renderGeometryPass(
         m_sceneShader.setMat4(cascadeMatrixNames[c], cascadeMatrices[c]);
         m_sceneShader.setFloat(cascadeSplitNames[c], cascadeSplits[c]);
     }
+
+    m_sceneShader.setInt("uAlbedoMap", 0);
+    m_sceneShader.setInt("uNormalMap", 1);
+    m_sceneShader.setInt("uMetallicRoughnessMap", 2);
+    m_sceneShader.setInt("uAOMap", 3);
+    m_sceneShader.setInt("uEmissiveMap", 8);
 
     m_sceneShader.setInt("shadowMap", 4);
     glActiveTexture(GL_TEXTURE4);

@@ -549,7 +549,18 @@ void IBL::unbind() const
 void IBL::renderSkybox(
     const glm::mat4& view,
     const glm::mat4& projection,
-    float intensity
+    float intensity,
+    bool enableAtmosphere,
+    const glm::vec3& sunDirection,
+    const glm::vec3& sunColor,
+    float rayleighScale,
+    float mieScale,
+    bool enableClouds,
+    float cloudCoverage,
+    float cloudDensity,
+    int cloudSteps,
+    float timeSec,
+    float bloomThreshold
 ) const
 {
     glDepthFunc(GL_LEQUAL);
@@ -560,6 +571,17 @@ void IBL::renderSkybox(
     m_skyboxShader.setMat4("uProjection", projection);
     m_skyboxShader.setFloat("uIntensity", intensity);
     m_skyboxShader.setInt("uEnvironmentMap", 0);
+    m_skyboxShader.setInt("uEnableAtmosphere", enableAtmosphere ? 1 : 0);
+    m_skyboxShader.setVec3("uSunDirection", sunDirection);
+    m_skyboxShader.setVec3("uSunColor", sunColor);
+    m_skyboxShader.setFloat("uRayleighScale", rayleighScale);
+    m_skyboxShader.setFloat("uMieScale", mieScale);
+    m_skyboxShader.setInt("uEnableClouds", enableClouds ? 1 : 0);
+    m_skyboxShader.setFloat("uCloudCoverage", cloudCoverage);
+    m_skyboxShader.setFloat("uCloudDensity", cloudDensity);
+    m_skyboxShader.setInt("uCloudSteps", cloudSteps);
+    m_skyboxShader.setFloat("uTime", timeSec);
+    m_skyboxShader.setFloat("uBloomThreshold", bloomThreshold);
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_CUBE_MAP, m_envCubemap);

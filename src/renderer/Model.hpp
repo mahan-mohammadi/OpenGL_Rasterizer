@@ -63,10 +63,11 @@ private:
         const aiMaterial* material,
         aiTextureType type,
         const std::string& typeName,
-        const aiScene* scene
+        const aiScene* scene,
+        bool srgb = false
     );
 
-    GLuint loadTexture(const std::filesystem::path& path);
+    GLuint loadTexture(const std::filesystem::path& path, bool srgb = false);
 
-    GLuint loadEmbeddedTexture(const aiTexture* texture);
+    GLuint loadEmbeddedTexture(const aiTexture* texture, bool srgb = false);
 };

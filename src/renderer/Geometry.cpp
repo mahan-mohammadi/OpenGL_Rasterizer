@@ -366,4 +366,57 @@ namespace Geometry
 
         return std::make_unique<Mesh>(vertices, indices, textures, material);
     }
+
+    std::unique_ptr<Mesh> createBox(
+        const glm::vec3& halfExtents,
+        const std::vector<Texture>& textures,
+        std::optional<MaterialParams> material
+    )
+    {
+        const float hx = halfExtents.x;
+        const float hy = halfExtents.y;
+        const float hz = halfExtents.z;
+
+        std::vector<Vertex> vertices;
+        vertices.reserve(24);
+        std::vector<unsigned int> indices;
+        indices.reserve(36);
+
+        auto addFace = [&](const glm::vec3& p0, const glm::vec3& p1,
+                           const glm::vec3& p2, const glm::vec3& p3,
+                           const glm::vec3& normal)
+        {
+            glm::vec3 tangent{};
+            glm::vec3 bitangent{};
+            computeOrthogonalTangent(normal, p1 - p0, tangent, bitangent);
+
+            const unsigned int base = static_cast<unsigned int>(vertices.size());
+            vertices.push_back({p0, normal, {0.0f, 0.0f}, tangent, bitangent});
+            vertices.push_back({p1, normal, {1.0f, 0.0f}, tangent, bitangent});
+            vertices.push_back({p2, normal, {1.0f, 1.0f}, tangent, bitangent});
+            vertices.push_back({p3, normal, {0.0f, 1.0f}, tangent, bitangent});
+
+            indices.push_back(base + 0);
+            indices.push_back(base + 1);
+            indices.push_back(base + 2);
+            indices.push_back(base + 2);
+            indices.push_back(base + 3);
+            indices.push_back(base + 0);
+        };
+
+        // +Z front
+        addFace({-hx, -hy,  hz}, { hx, -hy,  hz}, { hx,  hy,  hz}, {-hx,  hy,  hz}, { 0.0f,  0.0f,  1.0f});
+        // -Z back
+        addFace({ hx, -hy, -hz}, {-hx, -hy, -hz}, {-hx,  hy, -hz}, { hx,  hy, -hz}, { 0.0f,  0.0f, -1.0f});
+        // -X left
+        addFace({-hx, -hy, -hz}, {-hx, -hy,  hz}, {-hx,  hy,  hz}, {-hx,  hy, -hz}, {-1.0f,  0.0f,  0.0f});
+        // +X right
+        addFace({ hx, -hy,  hz}, { hx, -hy, -hz}, { hx,  hy, -hz}, { hx,  hy,  hz}, { 1.0f,  0.0f,  0.0f});
+        // +Y top
+        addFace({-hx,  hy,  hz}, { hx,  hy,  hz}, { hx,  hy, -hz}, {-hx,  hy, -hz}, { 0.0f,  1.0f,  0.0f});
+        // -Y bottom
+        addFace({-hx, -hy, -hz}, { hx, -hy, -hz}, { hx, -hy,  hz}, {-hx, -hy,  hz}, { 0.0f, -1.0f,  0.0f});
+
+        return std::make_unique<Mesh>(vertices, indices, textures, material);
+    }
 }

@@ -32,6 +32,10 @@ target_link_libraries(glad PUBLIC
 )
 
 add_library(renderer_core STATIC
+    src/game/Terrain.cpp
+    src/game/CollisionWorld.cpp
+    src/game/PlayerController.cpp
+    src/world/WorldShowcase.cpp
     src/renderer/Shader.cpp
     src/renderer/Mesh.cpp
     src/renderer/Geometry.cpp
@@ -119,6 +123,20 @@ target_link_libraries(test_renderer PRIVATE
 )
 
 target_compile_options(test_renderer PRIVATE
+    -Wall
+    -Wextra
+    -Wpedantic
+)
+
+add_executable(test_gameplay
+    src/test_gameplay.cpp
+)
+
+target_link_libraries(test_gameplay PRIVATE
+    renderer_core
+)
+
+target_compile_options(test_gameplay PRIVATE
     -Wall
     -Wextra
     -Wpedantic
