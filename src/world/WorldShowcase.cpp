@@ -731,30 +731,98 @@ void WorldShowcase::buildCityMeshes()
 
 void WorldShowcase::buildFoliageMeshes()
 {
-    // Build stylized multi-tier pine tree mesh.
+    // Build botanically believable multi-branching conifer mesh:
+    // - Tapered rough bark trunk (uv.x = -1.0 sentinel)
+    // - Irregular drooping whorls of layered branch cards (alpha-tested needle sprays in shader)
     std::vector<VertexPNU> treeVerts;
     std::vector<unsigned int> treeIdx;
-    auto addCone = [&](float yBase, float height, float radius, int segs)
+    std::mt19937 meshRng(7711u);
+    std::uniform_real_distribution<float> m01(0.0f, 1.0f);
+
+    // Tapered 6-sided bark trunk from y=0.0 to y=0.92
     {
-        const unsigned int baseIdx = static_cast<unsigned int>(treeVerts.size());
-        treeVerts.push_back({{0.0f, yBase + height, 0.0f}, {0.0f, 1.0f, 0.0f}, {0.5f, 1.0f}});
-        for (int i = 0; i <= segs; ++i)
+        constexpr int trunkSegs = 6;
+        constexpr int trunkRings = 4;
+        for (int r = 0; r <= trunkRings; ++r)
         {
-            const float a = static_cast<float>(i) / static_cast<float>(segs) * 6.2831853f;
-            const float ca = std::cos(a), sa = std::sin(a);
-            const glm::vec3 n = glm::normalize(glm::vec3(ca * height, radius, sa * height));
-            treeVerts.push_back({{ca * radius, yBase, sa * radius}, n, {static_cast<float>(i) / segs, 0.0f}});
+            const float t = static_cast<float>(r) / static_cast<float>(trunkRings);
+            const float y = t * 0.92f;
+            const float rad = glm::mix(0.055f, 0.014f, t);
+            for (int i = 0; i <= trunkSegs; ++i)
+            {
+                const float a = static_cast<float>(i) / static_cast<float>(trunkSegs) * 6.2831853f;
+                const float ca = std::cos(a), sa = std::sin(a);
+                treeVerts.push_back({{ca * rad, y, sa * rad}, glm::normalize(glm::vec3(ca, 0.1f, sa)), {-1.0f, t}});
+            }
         }
-        for (int i = 0; i < segs; ++i)
+        const int stride = trunkSegs + 1;
+        for (int r = 0; r < trunkRings; ++r)
         {
-            treeIdx.push_back(baseIdx);
-            treeIdx.push_back(baseIdx + 1 + i + 1);
-            treeIdx.push_back(baseIdx + 1 + i);
+            for (int i = 0; i < trunkSegs; ++i)
+            {
+                const unsigned int i0 = static_cast<unsigned int>(r * stride + i);
+                const unsigned int i1 = i0 + 1;
+                const unsigned int i2 = i0 + stride;
+                const unsigned int i3 = i2 + 1;
+                treeIdx.insert(treeIdx.end(), {i0, i2, i1, i1, i2, i3});
+            }
         }
+    }
+
+    // Irregular drooping whorls of needle-spray branch cards
+    auto addBranchCard = [&](float yAttach, float yaw, float length, float width, float droop)
+    {
+        const glm::vec3 fwd(std::cos(yaw), -droop, std::sin(yaw));
+        const glm::vec3 right(-std::sin(yaw), 0.0f, std::cos(yaw));
+        const glm::vec3 up = glm::normalize(glm::cross(right, fwd));
+
+        // Slight V-fold camber gives each branch card volume from side views
+        const unsigned int base = static_cast<unsigned int>(treeVerts.size());
+        const glm::vec3 p0 = glm::vec3(0.0f, yAttach, 0.0f);
+        const glm::vec3 pMid = p0 + fwd * (length * 0.52f) + up * (width * 0.12f);
+        const glm::vec3 pTip = p0 + fwd * length - glm::vec3(0.0f, width * 0.18f, 0.0f);
+
+        const glm::vec3 nLeft = glm::normalize(up * 0.85f - right * 0.35f + fwd * 0.18f);
+        const glm::vec3 nRight = glm::normalize(up * 0.85f + right * 0.35f + fwd * 0.18f);
+        const glm::vec3 nCenter = glm::normalize(up + fwd * 0.25f);
+
+        treeVerts.push_back({p0 - right * (width * 0.35f), nLeft,   {0.0f, 0.0f}});
+        treeVerts.push_back({p0 + right * (width * 0.35f), nRight,  {1.0f, 0.0f}});
+        treeVerts.push_back({pMid - right * (width * 0.50f), nLeft, {0.0f, 0.52f}});
+        treeVerts.push_back({pMid,                         nCenter, {0.5f, 0.52f}});
+        treeVerts.push_back({pMid + right * (width * 0.50f), nRight,{1.0f, 0.52f}});
+        treeVerts.push_back({pTip,                         nCenter, {0.5f, 1.0f}});
+
+        treeIdx.insert(treeIdx.end(), {
+            base + 0, base + 2, base + 3,
+            base + 0, base + 3, base + 1,
+            base + 1, base + 3, base + 4,
+            base + 2, base + 5, base + 3,
+            base + 3, base + 5, base + 4
+        });
     };
-    addCone(0.18f, 0.42f, 0.34f, 6);
-    addCone(0.42f, 0.38f, 0.26f, 6);
-    addCone(0.64f, 0.36f, 0.17f, 6);
+
+    constexpr int numWhorls = 8;
+    for (int w = 0; w < numWhorls; ++w)
+    {
+        const float wt = static_cast<float>(w) / static_cast<float>(numWhorls - 1);
+        const float yWhorl = glm::mix(0.20f, 0.94f, wt);
+        const float maxLen = glm::mix(0.42f, 0.11f, wt * 0.88f);
+        const int branches = (w < 5) ? 6 : 5;
+        const float baseYaw = wt * 5.1f;
+
+        for (int b = 0; b < branches; ++b)
+        {
+            const float yaw = baseYaw + (static_cast<float>(b) / static_cast<float>(branches)) * 6.2831853f + (m01(meshRng) - 0.5f) * 0.45f;
+            const float len = maxLen * (0.78f + m01(meshRng) * 0.36f);
+            const float wid = len * (0.68f + m01(meshRng) * 0.24f);
+            const float droop = glm::mix(0.32f, -0.22f, wt) + (m01(meshRng) - 0.5f) * 0.16f;
+            addBranchCard(yWhorl + (m01(meshRng) - 0.5f) * 0.04f, yaw, len, wid, droop);
+        }
+    }
+    // Leader crown tip
+    addBranchCard(0.92f, 0.0f, 0.14f, 0.09f, -1.2f);
+    addBranchCard(0.92f, 1.57f, 0.14f, 0.09f, -1.2f);
 
     // Build grass tuft mesh (3 crossed tapered blades).
     std::vector<VertexPNU> grassVerts;
@@ -765,9 +833,9 @@ void WorldShowcase::buildFoliageMeshes()
         const float ca = std::cos(a), sa = std::sin(a);
         const glm::vec3 n(-sa, 0.35f, ca);
         const unsigned int base = static_cast<unsigned int>(grassVerts.size());
-        grassVerts.push_back({{-ca * 0.18f, 0.0f, -sa * 0.18f}, glm::normalize(n), {0, 0}});
-        grassVerts.push_back({{ ca * 0.18f, 0.0f,  sa * 0.18f}, glm::normalize(n), {1, 0}});
-        grassVerts.push_back({{ 0.0f,        1.0f,  0.0f},       {0, 1, 0},          {0.5f, 1}});
+        grassVerts.push_back({{-ca * 0.18f, 0.0f, -sa * 0.18f}, glm::normalize(n), {0.1f, 0.0f}});
+        grassVerts.push_back({{ ca * 0.18f, 0.0f,  sa * 0.18f}, glm::normalize(n), {0.9f, 0.0f}});
+        grassVerts.push_back({{ 0.0f,        1.0f,  0.0f},       {0, 1, 0},          {0.5f, 1.0f}});
         grassIdx.insert(grassIdx.end(), {base, base + 1, base + 2});
     }
 
@@ -777,47 +845,70 @@ void WorldShowcase::buildFoliageMeshes()
 
     std::vector<InstanceMatColor> trees;
     std::vector<InstanceMatColor> grasses;
-    trees.reserve(900);
-    grasses.reserve(2400);
+    trees.reserve(950);
+    grasses.reserve(2800);
 
-    for (int i = 0; i < 4500 && trees.size() < 900; ++i)
+    // Organic forest clustering driven by multi-octave density map.
+    for (int i = 0; i < 8000 && trees.size() < 950; ++i)
     {
         const float wx = uRange(rng);
         const float wz = uRange(rng);
-        if (glm::length(glm::vec2(wx, wz) - m_cityCenter) < m_cityRadius * 1.05f) continue;
+        if (glm::length(glm::vec2(wx, wz) - m_cityCenter) < m_cityRadius * 1.12f) continue;
 
         const float h = sampleTerrainHeight(wx, wz);
-        if (h < m_waterLevel + 1.4f || h > m_waterLevel + 24.0f) continue;
+        if (h < m_waterLevel + 1.5f || h > m_waterLevel + 24.0f) continue;
 
         const float hx = sampleTerrainHeight(wx + 0.8f, wz) - sampleTerrainHeight(wx - 0.8f, wz);
         const float hz = sampleTerrainHeight(wx, wz + 0.8f) - sampleTerrainHeight(wx, wz - 0.8f);
         const float slope = std::sqrt(hx * hx + hz * hz) / 1.6f;
-        if (slope > 0.65f) continue;
+        if (slope > 0.58f) continue;
 
-        const float s = 2.4f + u01(rng) * 3.8f;
+        // Cluster trees naturally into groves & clearings
+        const float density = fbm(wx * 0.042f + 13.7f, wz * 0.042f - 6.1f, 3);
+        if (u01(rng) > smoothstepf(0.32f, 0.72f, density)) continue;
+
+        // Dramatic age/height variation: saplings to mature alpine conifers
+        const float age = u01(rng);
+        const float s = (age < 0.22f)
+            ? (1.6f + u01(rng) * 1.2f)   // sapling
+            : (3.4f + age * 4.4f);       // mature conifer
+        const float aspectVar = 0.72f + u01(rng) * 0.36f;
+
         glm::mat4 m(1.0f);
-        m = glm::translate(m, glm::vec3(wx, h - 0.2f, wz));
+        m = glm::translate(m, glm::vec3(wx, h - 0.22f, wz));
         m = glm::rotate(m, u01(rng) * 6.283185f, glm::vec3(0, 1, 0));
-        m = glm::scale(m, glm::vec3(s * 0.85f, s, s * 0.85f));
-        const glm::vec3 col = glm::mix(glm::vec3(0.06f, 0.20f, 0.08f), glm::vec3(0.16f, 0.30f, 0.11f), u01(rng));
+        m = glm::rotate(m, (u01(rng) - 0.5f) * 0.08f, glm::vec3(1, 0, 0)); // subtle natural lean
+        m = glm::scale(m, glm::vec3(s * aspectVar, s, s * aspectVar));
+
+        // Darker, muted spruce/olive needle palette (never bright cartoon green)
+        const glm::vec3 spruceDark(0.045f, 0.095f, 0.055f);
+        const glm::vec3 spruceOlive(0.115f, 0.165f, 0.082f);
+        const glm::vec3 dryNeedle(0.145f, 0.140f, 0.075f);
+        glm::vec3 col = glm::mix(spruceDark, spruceOlive, u01(rng));
+        if (u01(rng) > 0.80f) col = glm::mix(col, dryNeedle, 0.45f);
         trees.push_back({m, glm::vec4(col, u01(rng))});
     }
 
-    for (int i = 0; i < 9000 && grasses.size() < 2400; ++i)
+    // Patchy dry meadow grass, scrub & fallen-needle ground cover
+    for (int i = 0; i < 12000 && grasses.size() < 2800; ++i)
     {
         const float wx = uRange(rng);
         const float wz = uRange(rng);
-        if (glm::length(glm::vec2(wx, wz) - m_cityCenter) < m_cityRadius * 1.02f) continue;
+        if (glm::length(glm::vec2(wx, wz) - m_cityCenter) < m_cityRadius * 1.08f) continue;
 
         const float h = sampleTerrainHeight(wx, wz);
-        if (h < m_waterLevel + 0.8f || h > m_waterLevel + 18.0f) continue;
+        if (h < m_waterLevel + 0.9f || h > m_waterLevel + 18.0f) continue;
 
-        const float s = 0.7f + u01(rng) * 1.1f;
+        const float patch = fbm(wx * 0.065f - 4.2f, wz * 0.065f + 9.3f, 3);
+        if (patch < 0.36f) continue;
+
+        const float s = 0.55f + u01(rng) * 0.95f;
         glm::mat4 m(1.0f);
-        m = glm::translate(m, glm::vec3(wx, h - 0.04f, wz));
+        m = glm::translate(m, glm::vec3(wx, h - 0.05f, wz));
         m = glm::rotate(m, u01(rng) * 6.283185f, glm::vec3(0, 1, 0));
-        m = glm::scale(m, glm::vec3(s * 1.2f, s, s * 1.2f));
-        const glm::vec3 col = glm::mix(glm::vec3(0.14f, 0.31f, 0.09f), glm::vec3(0.32f, 0.44f, 0.14f), u01(rng));
+        m = glm::scale(m, glm::vec3(s * 1.25f, s * 0.85f, s * 1.25f));
+        // Muted olive-green to dry golden-straw grass tones
+        const glm::vec3 col = glm::mix(glm::vec3(0.12f, 0.18f, 0.07f), glm::vec3(0.28f, 0.25f, 0.12f), u01(rng));
         grasses.push_back({m, glm::vec4(col, u01(rng))});
     }
 

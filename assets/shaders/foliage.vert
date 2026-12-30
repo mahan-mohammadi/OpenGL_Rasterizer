@@ -19,20 +19,28 @@ uniform float uWindStrength;
 out vec3 vWorldPos;
 out vec3 vWorldNormal;
 out vec3 vTint;
+out vec2 vTexCoord;
+out vec3 vLocalPos;
 out float vHeightMask;
 
 void main()
 {
     mat4 model = mat4(aInstCol0, aInstCol1, aInstCol2, aInstCol3);
     float heightMask = clamp(aPos.y, 0.0, 1.0);
+    float radial = length(aPos.xz);
     float phase = aInstColorWind.a;
+    bool isTrunk = (aTexCoord.x < -0.5);
 
-    // Gentle wind sway strongest at tips of grass blades / tree crowns.
+    // Organic wind sway: strongest at outer branch tips and grass blades, rigid trunk.
     vec3 localPos = aPos;
-    float sway = sin(uTime * 1.9 + phase * 6.2831 + aInstCol3.x * 0.23 + aInstCol3.z * 0.17)
-               + 0.4 * cos(uTime * 3.1 + phase * 11.0);
-    localPos.x += sway * heightMask * heightMask * uWindStrength * 0.24;
-    localPos.z += sway * heightMask * heightMask * uWindStrength * 0.12;
+    if (!isTrunk)
+    {
+        float sway = sin(uTime * 1.7 + phase * 6.2831 + aInstCol3.x * 0.23 + aInstCol3.z * 0.17)
+                   + 0.38 * cos(uTime * 2.9 + phase * 11.0 + radial * 3.0);
+        float swayAmp = heightMask * heightMask * (0.45 + radial * 1.6) * uWindStrength;
+        localPos.x += sway * swayAmp * 0.14;
+        localPos.z += sway * swayAmp * 0.08;
+    }
 
     vec4 wp = model * vec4(localPos, 1.0);
     mat3 normMat = mat3(aInstCol0.xyz, aInstCol1.xyz, aInstCol2.xyz);
@@ -40,6 +48,8 @@ void main()
     vWorldPos = wp.xyz;
     vWorldNormal = normalize(normMat * aNormal);
     vTint = aInstColorWind.rgb;
+    vTexCoord = aTexCoord;
+    vLocalPos = aPos;
     vHeightMask = heightMask;
 
     gl_Position = uProjection * uView * wp;
