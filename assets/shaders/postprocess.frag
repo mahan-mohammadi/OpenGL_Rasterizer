@@ -36,12 +36,16 @@ uniform int uHasAOTexture;
 
 vec3 acesToneMap(vec3 x)
 {
+    // Subtle ACES RRT+ODT input exposure calibration for crisp outdoor daylight micro-contrast.
+    x = max(x * 0.92, vec3(0.0));
     const float a = 2.51;
     const float b = 0.03;
     const float c = 2.43;
     const float d = 0.59;
     const float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    vec3 mapped = clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+    // Gentle toe anchor keeps contact shadows dense without crushing midtones.
+    return pow(mapped, vec3(1.03));
 }
 
 // AgX approximation (Troy Sobotka / Blender 4.0 style punchy curve).
@@ -91,16 +95,33 @@ vec3 linearToSRGB(vec3 c)
     return mix(lo, hi, step(vec3(0.0031308), c));
 }
 
+vec3 applyWhiteBalance(vec3 c)
+{
+    vec3 warm = vec3(1.0 + 0.12 * uColorTemp, 1.0 + 0.02 * uColorTemp, 1.0 - 0.14 * uColorTemp);
+    return max(c * clamp(warm, 0.5, 1.5), vec3(0.0));
+}
+
 vec3 applyColorGrading(vec3 c)
 {
     float luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
 
-    // White balance temperature shift.
-    vec3 warm = vec3(1.0 + 0.14 * uColorTemp, 1.0 + 0.03 * uColorTemp, 1.0 - 0.16 * uColorTemp);
-    c *= clamp(warm, 0.5, 1.5);
+    // Preset lift/gamma/gain looks (applied post-tonemap in display-linear space).
+    if (uColorGradePreset == 0) // Neutral Architectural Daylight
+    {
+        // Subtle cool-shadow / warm-highlight separation matching physical sun-to-sky contrast.
+        vec3 shadowTint = vec3(0.95, 0.98, 1.04);
+        vec3 highlightTint = vec3(1.03, 1.00, 0.95);
+        c *= mix(shadowTint, highlightTint, smoothstep(0.12, 0.75, luma));
 
-    // Preset lift/gamma/gain looks.
-    if (uColorGradePreset == 1) // Teal & Orange
+        // Tame synthetic oversaturated greens while keeping natural spruce/olive hues intact.
+        float greenExcess = max(c.g - max(c.r, c.b), 0.0);
+        if (greenExcess > 0.0)
+        {
+            float gDesat = clamp(greenExcess * 1.65, 0.0, 0.42);
+            c = mix(c, vec3(luma), gDesat);
+        }
+    }
+    else if (uColorGradePreset == 1) // Teal & Orange
     {
         vec3 shadowTint = vec3(0.90, 1.02, 1.12);
         vec3 highlightTint = vec3(1.12, 1.01, 0.88);
@@ -116,24 +137,24 @@ vec3 applyColorGrading(vec3 c)
     else if (uColorGradePreset == 3) // Golden Hour
     {
         vec3 shadowTint = vec3(0.95, 0.90, 1.04);
-        vec3 highlightTint = vec3(1.16, 1.03, 0.80);
+        vec3 highlightTint = vec3(1.12, 1.02, 0.84);
         c *= mix(shadowTint, highlightTint, smoothstep(0.1, 0.75, luma));
-        c = mix(vec3(luma), c, 1.15);
+        c = mix(vec3(luma), c, 1.08);
     }
 
-    // Contrast & saturation controls.
+    // Contrast & saturation controls in display-linear space (pivot 0.18 mid-grey).
     float contrast = (uContrast > 0.0) ? uContrast : 1.0;
     float sat = (uSaturation > 0.0) ? uSaturation : 1.0;
     c = (c - 0.18) * contrast + 0.18;
-    c = max(c, vec3(0.0));
+    c = clamp(c, 0.0, 1.0);
     luma = dot(c, vec3(0.2126, 0.7152, 0.0722));
-    c = max(mix(vec3(luma), c, sat), vec3(0.0));
+    c = clamp(mix(vec3(luma), c, sat), 0.0, 1.0);
 
-    // Subtle cinematic vignette.
+    // Subtle photographic vignette.
     if (uVignette > 0.0)
     {
         vec2 p = vTexCoord * 2.0 - 1.0;
-        float vig = 1.0 - dot(p, p) * uVignette * 0.45;
+        float vig = 1.0 - dot(p, p) * uVignette * 0.35;
         c *= clamp(vig, 0.0, 1.0);
     }
     return c;
@@ -180,7 +201,7 @@ void main()
         if (uBloomPyramid != 0)
             hdrColor += bloomColor * (uBloomStrength * uBloomNormalization);
         else
-            hdrColor = mix(hdrColor, bloomColor, uBloomStrength);
+            hdrColor += bloomColor * uBloomStrength;
     }
 
     if (uEnableGodRays != 0)
@@ -192,8 +213,9 @@ void main()
     if (uEnableMotionBloom != 0)
         hdrColor += texture(uMotionBloomTexture, vTexCoord).rgb * uMotionBloomStrength;
 
-    hdrColor = applyColorGrading(hdrColor * uExposure);
+    hdrColor = applyWhiteBalance(hdrColor * uExposure);
     vec3 mapped = (uToneMapMode == 1) ? agxToneMap(hdrColor) : acesToneMap(hdrColor);
+    mapped = applyColorGrading(mapped);
     mapped = linearToSRGB(mapped);
 
     if (uEnablePosterize != 0)

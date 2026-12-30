@@ -804,18 +804,35 @@ int main(int argc, char* argv[])
         {
             scene.clear();
             DirectionalLight sun;
-            sun.direction = options.sunDir.value_or(glm::normalize(glm::vec3(-0.55f, -0.34f, -0.76f)));
-            sun.color = glm::vec3(1.0f, 0.90f, 0.76f);
-            sun.intensity = 2.8f;
+            // Physical afternoon daylight (~5700K) at ~34 deg elevation for strong architectural shadows.
+            sun.direction = options.sunDir.value_or(glm::normalize(glm::vec3(-0.56f, -0.56f, -0.61f)));
+            sun.color = glm::vec3(1.0f, 0.95f, 0.87f);
+            sun.intensity = 4.2f;
+            sun.cascadeMaxDistance = 120.0f;
             scene.setDirectionalLight(sun);
             scene.setSuggestedCamera(glm::vec3(-96.0f, 36.0f, 114.0f), glm::vec3(-2.0f, 13.0f, 8.0f));
             renderConfig.enableAtmosphere = true;
             renderConfig.enableClouds = true;
+            renderConfig.enableSSAO = true;
+            renderConfig.ssaoRadius = 1.65f;
+            renderConfig.ssaoStrength = 1.45f;
+            renderConfig.shadowLightAngle = 0.55f;
+            renderConfig.iblIntensity = 0.60f;
+            renderConfig.exposure = 0.86f;
             renderConfig.enableBloom = true;
             renderConfig.bloomPyramid = true;
-            if (!options.godRays) renderConfig.enableGodRays = true;
-            if (options.colorGrade == "neutral") renderConfig.colorGradePreset = ColorGradePreset::GoldenHour;
-            renderConfig.toneMapMode = ToneMapMode::AgX;
+            renderConfig.bloomThreshold = 1.35f;
+            renderConfig.bloomStrength = 0.06f;
+            renderConfig.aerialPerspective = 0.22f;
+            renderConfig.rayleighScale = 1.05f;
+            renderConfig.mieScale = 0.72f;
+            renderConfig.contrast = 1.08f;
+            renderConfig.saturation = 0.94f;
+            renderConfig.colorTemp = 0.04f;
+            renderConfig.vignette = 0.12f;
+            if (!options.godRays) renderConfig.enableGodRays = false;
+            if (options.colorGrade == "neutral") renderConfig.colorGradePreset = ColorGradePreset::Neutral;
+            renderConfig.toneMapMode = options.agx ? ToneMapMode::AgX : ToneMapMode::ACES;
 
             worldShowcase = std::make_unique<WorldShowcase>(RENDERER_ASSET_DIR);
             worldShowcase->showClipmapLOD = options.clipmapLOD;

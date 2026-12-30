@@ -84,7 +84,9 @@ Renderer::Renderer(
         }
     }
 
-    const DirectionalLight defaultLight;
+    DirectionalLight defaultLight;
+    defaultLight.direction = glm::normalize(glm::vec3(-0.56f, -0.56f, -0.61f));
+    defaultLight.color = glm::vec3(1.0f, 0.95f, 0.87f);
     m_ibl.buildProcedural(defaultLight.direction, defaultLight.color, std::max(1, width), std::max(1, height));
 }
 

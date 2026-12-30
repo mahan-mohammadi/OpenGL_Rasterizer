@@ -51,33 +51,33 @@ vec3 evalAtmosphericSky(vec3 dir, vec3 sunDir, vec3 sunColor, float rayleighScal
         betaM * phaseM * 0.55 * (1.0 - viewExtinction.r * 0.6)
     ) * ozoneTint;
 
-    // Day/night zenith ambient floor so twilight & dusk stay readable.
+    // Day/night zenith ambient floor kept restrained so shadowed facades stay deep & cool.
     float dayFactor = smoothstep(-0.18, 0.28, sunY);
-    vec3 zenithDay = vec3(0.11, 0.27, 0.62) * rayleighScale;
-    vec3 zenithNight = vec3(0.015, 0.025, 0.06);
+    vec3 zenithDay = vec3(0.085, 0.22, 0.56) * rayleighScale;
+    vec3 zenithNight = vec3(0.012, 0.020, 0.05);
     vec3 baseZenith = mix(zenithNight, zenithDay, dayFactor);
-    vec3 horizonGlow = mix(vec3(0.03, 0.04, 0.08), vec3(0.55, 0.64, 0.78), dayFactor);
-    horizonGlow = mix(horizonGlow, vec3(0.95, 0.46, 0.22) * sunColor, sunsetFactor * dayFactor * 0.65);
-    skyColor += mix(horizonGlow, baseZenith, pow(clamp(dir.y, 0.0, 1.0), 0.55)) * 0.48;
+    vec3 horizonGlow = mix(vec3(0.02, 0.03, 0.06), vec3(0.38, 0.48, 0.62), dayFactor);
+    horizonGlow = mix(horizonGlow, vec3(0.88, 0.44, 0.20) * sunColor, sunsetFactor * dayFactor * 0.55);
+    skyColor += mix(horizonGlow, baseZenith, pow(clamp(dir.y, 0.0, 1.0), 0.48)) * 0.36;
 
-    // Ground hemisphere bounce.
+    // Ground hemisphere bounce kept subtle for high sun-to-sky contrast.
     if (dir.y < 0.0)
     {
         float groundBlend = smoothstep(0.0, -0.35, dir.y);
-        vec3 groundCol = mix(vec3(0.015), vec3(0.09, 0.085, 0.075), dayFactor);
+        vec3 groundCol = mix(vec3(0.01), vec3(0.055, 0.055, 0.050), dayFactor);
         skyColor = mix(skyColor, groundCol, groundBlend);
     }
 
-    // Crisp HDR sun disk + warm aureole above horizon.
+    // Crisp HDR sun disk + tight physical Mie halo above horizon.
     float horizonMask = smoothstep(-0.04, 0.03, dir.y);
-    float sunDisk = smoothstep(0.9990, 0.99975, cosTheta) * 14.0 * max(dayFactor, 0.1);
-    float aureole = pow(max(cosTheta, 0.0), 64.0) * 1.15 * mieScale * dayFactor;
+    float sunDisk = smoothstep(0.99925, 0.99982, cosTheta) * 18.0 * max(dayFactor, 0.1);
+    float aureole = pow(max(cosTheta, 0.0), 180.0) * 0.85 * mieScale * dayFactor;
     skyColor += sunColor * sunTransmittance * (sunDisk + aureole) * horizonMask;
 
     return max(skyColor, vec3(0.0));
 }
 
-// Aerial perspective haze blending distant geometry toward atmospheric in-scattering.
+// Aerial perspective haze: keep foreground sharp, wash distant ridges in cool blue-grey scatter.
 vec3 applyAerialPerspective(vec3 color, vec3 worldPos, vec3 camPos, vec3 sunDir, vec3 sunColor,
                             float strength, float rayleighScale, float mieScale)
 {
@@ -85,10 +85,19 @@ vec3 applyAerialPerspective(vec3 color, vec3 worldPos, vec3 camPos, vec3 sunDir,
     vec3 toFrag = worldPos - camPos;
     float dist = length(toFrag);
     vec3 dir = toFrag / max(dist, 1e-4);
-    float heightFactor = exp(-max(worldPos.y, 0.0) * 0.018);
-    float fogAmount = (1.0 - exp(-dist * 0.0065 * strength)) * mix(0.45, 1.0, heightFactor);
-    fogAmount = clamp(fogAmount, 0.0, 0.92);
-    vec3 inScatter = evalAtmosphericSky(vec3(dir.x, max(dir.y, 0.04), dir.z), sunDir, sunColor, rayleighScale, mieScale);
+
+    // Clear foreground dead-zone so nearby architecture retains full micro-contrast.
+    float nearClear = smoothstep(55.0, 165.0, dist);
+    float effectiveDist = max(dist - 55.0, 0.0);
+    float heightFactor = exp(-max(worldPos.y, 0.0) * 0.022);
+    float fogAmount = (1.0 - exp(-effectiveDist * 0.0042 * strength)) * mix(0.40, 1.0, heightFactor) * nearClear;
+    fogAmount = clamp(fogAmount, 0.0, 0.82);
+
+    vec3 scatterDir = vec3(dir.x, max(dir.y, 0.03), dir.z);
+    vec3 inScatter = evalAtmosphericSky(scatterDir, sunDir, sunColor, rayleighScale, mieScale);
+    // Restrain in-scatter brightness so distant ridges drop contrast toward cool blue-grey rather than glowing white.
+    float lum = dot(inScatter, vec3(0.2126, 0.7152, 0.0722));
+    inScatter = mix(vec3(lum * 0.90, lum * 0.96, lum * 1.08), inScatter, 0.55) * 0.78;
     return mix(color, inScatter, fogAmount);
 }
 

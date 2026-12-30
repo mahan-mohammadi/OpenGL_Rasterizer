@@ -39,8 +39,8 @@ struct RenderConfig
 {
     ShadingMode shadingMode = ShadingMode::PBR;
     ToneMapMode toneMapMode = ToneMapMode::ACES;
-    float exposure = 1.0f;
-    float iblIntensity = 1.0f;
+    float exposure = 0.88f;
+    float iblIntensity = 0.62f;
     bool enableMultiScatterIBL = true;
     bool enableVSync = false;
 
@@ -49,17 +49,17 @@ struct RenderConfig
     int pointShadowResolution = 512;
     float pointShadowFarPlane = 30.0f;
     bool enablePCSS = false;
-    float shadowLightAngle = 2.0f; // angular radius in degrees
-    float cascadeBlend = 0.15f;    // fraction of cascade range blended across seam
+    float shadowLightAngle = 0.55f; // physical solar angular diameter (~0.53 deg)
+    float cascadeBlend = 0.12f;     // fraction of cascade range blended across seam
     bool enableContactShadows = true;
-    float contactShadowLength = 0.35f;
+    float contactShadowLength = 0.45f;
 
     // SSAO
-    bool enableSSAO = false;
+    bool enableSSAO = true;
     int ssaoPercent = 100;
     int ssaoSamples = 16;
-    float ssaoRadius = 0.6f;
-    float ssaoStrength = 1.0f;
+    float ssaoRadius = 1.65f;
+    float ssaoStrength = 1.45f;
 
     // Reflections & Transmission
     bool profileGPU = false;
@@ -79,11 +79,11 @@ struct RenderConfig
     bool enableBloom = true;
     bool bloomPyramid = false;
     int bloomLevels = 5;
-    float bloomThreshold = 1.0f;
-    float bloomStrength = 0.12f;
+    float bloomThreshold = 1.35f;
+    float bloomStrength = 0.06f;
     bool enableGodRays = false;
-    float godRayIntensity = 0.45f;
-    float godRayDecay = 0.96f;
+    float godRayIntensity = 0.25f;
+    float godRayDecay = 0.94f;
     bool enableAnamorphic = false;
     float anamorphicStrength = 0.35f;
     bool enableMotionBloom = false;
@@ -91,16 +91,16 @@ struct RenderConfig
 
     // Color grading
     ColorGradePreset colorGradePreset = ColorGradePreset::Neutral;
-    float contrast = 1.0f;
-    float saturation = 1.0f;
-    float colorTemp = 0.0f; // -1 cool .. +1 warm
-    float vignette = 0.18f;
+    float contrast = 1.08f;
+    float saturation = 0.94f;
+    float colorTemp = 0.04f; // -1 cool .. +1 warm
+    float vignette = 0.12f;
 
     // Atmosphere & Volumetric Clouds
     bool enableAtmosphere = false;
-    float rayleighScale = 1.0f;
-    float mieScale = 1.0f;
-    float aerialPerspective = 0.35f;
+    float rayleighScale = 1.05f;
+    float mieScale = 0.72f;
+    float aerialPerspective = 0.22f;
     bool enableClouds = false;
     float cloudCoverage = 0.50f;
     float cloudDensity = 0.65f;
@@ -124,12 +124,26 @@ struct RenderConfig
     {
         RenderConfig cfg;
         cfg.shadingMode = ShadingMode::PBR;
-        cfg.exposure = 1.0f;
-        cfg.iblIntensity = 1.0f;
+        cfg.toneMapMode = ToneMapMode::ACES;
+        cfg.exposure = 0.88f;
+        cfg.iblIntensity = 0.62f;
+        cfg.enableSSAO = true;
+        cfg.ssaoRadius = 1.65f;
+        cfg.ssaoStrength = 1.45f;
+        cfg.shadowLightAngle = 0.55f;
+        cfg.enableContactShadows = true;
+        cfg.contactShadowLength = 0.45f;
         cfg.enableSkybox = true;
         cfg.enableBloom = true;
-        cfg.bloomThreshold = 1.0f;
-        cfg.bloomStrength = 0.12f;
+        cfg.bloomThreshold = 1.35f;
+        cfg.bloomStrength = 0.06f;
+        cfg.contrast = 1.08f;
+        cfg.saturation = 0.94f;
+        cfg.colorTemp = 0.04f;
+        cfg.vignette = 0.12f;
+        cfg.aerialPerspective = 0.22f;
+        cfg.rayleighScale = 1.05f;
+        cfg.mieScale = 0.72f;
         cfg.enableOutlines = false;
         cfg.enablePosterize = false;
         return cfg;
