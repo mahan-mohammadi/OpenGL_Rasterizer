@@ -48,6 +48,26 @@ vec3 computeNormal(vec2 uv)
     return normalize(vec3(hL - hR, 2.0 * worldStep, hD - hU));
 }
 
+// Rotated dual-scale anti-tiling 2D FBM sample.
+float sampleAntiTile(vec2 p, float freq)
+{
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float a = fbm2D(p * freq, 3);
+    float b = fbm2D((rot * p) * (freq * 0.43) + vec2(17.3, -9.1), 3);
+    return mix(a, b, 0.45);
+}
+
+// Triplanar stratified rock noise (zero UV stretching on vertical cliffs).
+float triplanarRock(vec3 wp, vec3 w)
+{
+    float nx = fbm2D(vec2(wp.z * 0.35, wp.y * 0.85 + fbm2D(wp.zy * 0.12, 2) * 1.4), 3);
+    float ny = sampleAntiTile(wp.xz, 0.32);
+    float nz = fbm2D(vec2(wp.x * 0.35, wp.y * 0.85 + fbm2D(wp.xy * 0.12, 2) * 1.4), 3);
+    // Horizontal geological strata bands
+    float strata = sin(wp.y * 1.75 + (nx * 0.5 + nz * 0.5) * 4.5) * 0.5 + 0.5;
+    return mix(nx * w.x + ny * w.y + nz * w.z, strata, 0.38 * (1.0 - w.y));
+}
+
 float computeCascadeShadow(vec3 worldPos, vec3 N, vec3 L)
 {
     float viewZ = abs((uView * vec4(worldPos, 1.0)).z);
@@ -61,7 +81,7 @@ float computeCascadeShadow(vec3 worldPos, vec3 N, vec3 L)
     if (proj.z > 1.0 || proj.x < 0.0 || proj.x > 1.0 || proj.y < 0.0 || proj.y > 1.0)
         return 1.0;
 
-    float bias = max(0.0028 * (1.0 - dot(N, L)), 0.0008);
+    float bias = max(0.0022 * (1.0 - dot(N, L)), 0.0006);
     vec2 texel = 1.0 / vec2(textureSize(uShadowMap, 0).xy);
     float vis = 0.0;
     for (int x = -1; x <= 1; ++x)
@@ -78,19 +98,26 @@ float computeCascadeShadow(vec3 worldPos, vec3 N, vec3 L)
 void main()
 {
     vec2 uv = vTerrainUV;
-    vec3 N = computeNormal(uv);
-    float slope = 1.0 - clamp(N.y, 0.0, 1.0);
+    vec3 geomN = computeNormal(uv);
+    float slope = 1.0 - clamp(geomN.y, 0.0, 1.0);
 
-    // Procedural micro-detail normal & roughness breakup (triplanar-style XZ noise).
-    float n1 = fbm2D(vWorldPos.xz * 0.14, 4);
-    float n2 = fbm2D(vWorldPos.xz * 0.65, 3);
-    float detailBump = (n2 - 0.5) * 0.18;
-    vec3 detailN = normalize(N + vec3(
-        (fbm2D(vWorldPos.xz * 0.9 + vec2(0.15, 0.0), 2) - n2) * 0.65,
-        0.0,
-        (fbm2D(vWorldPos.xz * 0.9 + vec2(0.0, 0.15), 2) - n2) * 0.65
-    ));
-    N = normalize(mix(N, detailN, 0.55));
+    // Triplanar blend weights from geometric normal.
+    vec3 triW = pow(abs(geomN), vec3(4.0));
+    triW /= max(triW.x + triW.y + triW.z, 1e-4);
+
+    // Dual-scale world-space macro & micro breakup to kill repetition across distance.
+    float macro = sampleAntiTile(vWorldPos.xz, 0.065);
+    float micro = sampleAntiTile(vWorldPos.xz, 0.72);
+    float pebbles = fbm2D(vWorldPos.xz * 3.8, 2);
+    float rockField = triplanarRock(vWorldPos, triW);
+
+    // Triplanar micro-normal perturbation (stratified rock bump on cliffs, soil bump on hills).
+    float eps = 0.22;
+    float rX = triplanarRock(vWorldPos + vec3(eps, 0.0, 0.0), triW);
+    float rY = triplanarRock(vWorldPos + vec3(0.0, eps, 0.0), triW);
+    float rZ = triplanarRock(vWorldPos + vec3(0.0, 0.0, eps), triW);
+    vec3 bumpGrad = vec3(rockField - rX, rockField - rY, rockField - rZ) * mix(0.9, 2.2, smoothstep(0.14, 0.45, slope));
+    vec3 N = normalize(geomN + bumpGrad * 0.48);
 
     // Hydraulic erosion masks (flow channels & deposited sediment).
     vec2 ero = (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0)
@@ -99,34 +126,42 @@ void main()
     float flowMask = clamp(ero.r * 2.2, 0.0, 1.0);
     float sedimentMask = clamp(ero.g * 2.0, 0.0, 1.0);
 
-    // Texture Splatting weights: sand, grass, forest moss, scree/rock, eroded mud, alpine snow.
+    // Natural biome splat weights with noise-broken transitions (never smooth painted gradients).
     float h = vHeight - uWaterLevel;
-    float wSand = smoothstep(3.8, -0.5, h + (n1 - 0.5) * 1.6) * (1.0 - smoothstep(0.18, 0.42, slope));
-    float wSnow = smoothstep(22.0, 34.0, h + (n1 - 0.5) * 4.5 - slope * 14.0);
-    float wRock = smoothstep(0.16, 0.44, slope + detailBump * 0.25);
+    float edgeNoise = (macro - 0.5) * 0.45 + (micro - 0.5) * 0.25;
+    float wSand = smoothstep(3.2, -0.4, h + (macro - 0.5) * 1.8) * (1.0 - smoothstep(0.16, 0.36, slope));
+    float wSnow = smoothstep(21.0, 33.0, h + (macro - 0.5) * 5.2 - slope * 15.0);
+    float wRock = smoothstep(0.14, 0.38, slope + edgeNoise * 0.16);
     float wGrass = clamp(1.0 - wSand - wSnow - wRock, 0.0, 1.0);
 
-    vec3 cSand = mix(vec3(0.42, 0.36, 0.26), vec3(0.54, 0.47, 0.35), n2);
-    vec3 cGrass = mix(vec3(0.11, 0.22, 0.08), vec3(0.22, 0.31, 0.12), n1);
-    vec3 cMoss = vec3(0.07, 0.15, 0.06);
-    cGrass = mix(cGrass, cMoss, smoothstep(8.0, 18.0, h) * 0.55);
-    vec3 cRock = mix(vec3(0.16, 0.15, 0.14), vec3(0.30, 0.28, 0.26), n1 * 0.7 + n2 * 0.3);
-    vec3 cSediment = mix(vec3(0.24, 0.18, 0.12), vec3(0.33, 0.26, 0.19), n2);
-    vec3 cSnow = mix(vec3(0.76, 0.80, 0.86), vec3(0.92, 0.94, 0.98), n2);
+    // Restrained, real-world geological albedo palette (no synthetic bright green).
+    vec3 cSand = mix(vec3(0.28, 0.24, 0.18), vec3(0.40, 0.35, 0.27), pebbles * 0.65 + micro * 0.35);
+    vec3 cDryGrass = mix(vec3(0.16, 0.17, 0.085), vec3(0.24, 0.21, 0.115), macro);
+    vec3 cMeadow = mix(vec3(0.085, 0.135, 0.055), vec3(0.14, 0.175, 0.08), micro);
+    vec3 cGrass = mix(cMeadow, cDryGrass, smoothstep(0.32, 0.72, macro + slope * 0.35));
+    vec3 cMoss = vec3(0.055, 0.095, 0.042);
+    cGrass = mix(cGrass, cMoss, smoothstep(7.0, 18.0, h) * 0.48);
+
+    vec3 cRockDark = vec3(0.11, 0.105, 0.10);
+    vec3 cRockWarm = vec3(0.24, 0.22, 0.195);
+    vec3 cRock = mix(cRockDark, cRockWarm, clamp(rockField * 0.78 + micro * 0.22, 0.0, 1.0));
+
+    vec3 cSediment = mix(vec3(0.16, 0.125, 0.09), vec3(0.24, 0.19, 0.14), micro);
+    vec3 cSnow = mix(vec3(0.72, 0.76, 0.82), vec3(0.90, 0.92, 0.96), micro);
 
     float wSum = max(wSand + wGrass + wRock + wSnow, 1e-4);
     vec3 albedo = (cSand * wSand + cGrass * wGrass + cRock * wRock + cSnow * wSnow) / wSum;
-    float roughness = (0.78 * wSand + 0.86 * wGrass + 0.72 * wRock + 0.48 * wSnow) / wSum;
+    float roughness = (0.82 * wSand + 0.90 * wGrass + 0.84 * wRock + 0.56 * wSnow) / wSum;
 
-    // Blend hydraulic erosion channels & deposited alluvial sediment.
-    albedo = mix(albedo, cSediment, sedimentMask * 0.65);
-    albedo = mix(albedo, cRock * 0.72, flowMask * 0.70);
-    roughness = mix(roughness, 0.34, flowMask * 0.65);
+    // Blend hydraulic erosion scree/rock channels & damp deposited soil.
+    albedo = mix(albedo, cSediment, sedimentMask * 0.68);
+    albedo = mix(albedo, cRockDark * 0.92, flowMask * 0.72);
+    roughness = mix(roughness, 0.52, flowMask * 0.65);
 
-    // Subtle dark wet shoreline band.
-    float wetness = smoothstep(1.3, 0.0, h);
-    albedo *= mix(1.0, 0.58, wetness);
-    roughness = mix(roughness, 0.18, wetness);
+    // Wet darkened sand/pebbles along the shoreline.
+    float wetness = smoothstep(1.35, 0.0, h);
+    albedo *= mix(1.0, 0.48, wetness);
+    roughness = mix(roughness, 0.16, wetness);
 
     // Optional Geometry Clipmap LOD visualization tint.
     if (uShowClipmapLOD != 0)
@@ -148,14 +183,14 @@ void main()
     float NdotL = max(dot(N, L), 0.0);
     float shadow = computeCascadeShadow(vWorldPos, N, L);
 
-    // Ambient hemisphere + subtle crevice AO from erosion mask.
-    float ao = 1.0 - flowMask * 0.28 - slope * 0.15;
-    vec3 skyAmb = vec3(0.20, 0.29, 0.46) * (0.5 + 0.5 * N.y);
-    vec3 groundAmb = vec3(0.11, 0.09, 0.07) * (0.5 - 0.5 * N.y);
-    vec3 ambient = (skyAmb + groundAmb) * albedo * clamp(ao, 0.35, 1.0);
+    // Physical cool-sky / warm-ground hemisphere fill matching Phase 1-4.
+    float ao = clamp(1.0 - flowMask * 0.34 - slope * 0.20, 0.32, 1.0);
+    vec3 skyAmb = vec3(0.11, 0.17, 0.29) * (0.45 + 0.55 * N.y);
+    vec3 groundAmb = vec3(0.055, 0.05, 0.042) * (0.5 - 0.5 * N.y);
+    vec3 ambient = (skyAmb + groundAmb) * albedo * ao;
 
-    // GGX specular for sunlit rocks, wet shore, and snow.
-    float a = max(roughness * roughness, 0.04);
+    // GGX specular for sunlit wet shore, snow, and exposed quartz rock faces.
+    float a = max(roughness * roughness, 0.03);
     float a2 = a * a;
     float NdotH = max(dot(N, H), 0.0);
     float denom = NdotH * NdotH * (a2 - 1.0) + 1.0;
@@ -163,7 +198,7 @@ void main()
     float F = 0.04 + 0.96 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
     vec3 spec = vec3(D * F * 0.25) * NdotL * shadow * uSunColor * uSunIntensity;
 
-    vec3 color = ambient + albedo * (NdotL * shadow * uSunColor * uSunIntensity) * (1.0 - F) + spec;
+    vec3 color = ambient + albedo * (NdotL * shadow * uSunColor * uSunIntensity * 0.92) * (1.0 - F) + spec;
 
     // Aerial perspective scattering.
     if (uEnableAtmosphere != 0)
@@ -176,5 +211,5 @@ void main()
 
     FragColor = vec4(color, 1.0);
     float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
-    BrightColor = (lum > uBloomThreshold) ? vec4(min(color - uBloomThreshold, vec3(4.0)), 1.0) : vec4(0.0);
+    BrightColor = (lum > uBloomThreshold) ? vec4(min(color - uBloomThreshold, vec3(3.5)), 1.0) : vec4(0.0);
 }

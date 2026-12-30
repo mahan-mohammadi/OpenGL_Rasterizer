@@ -691,6 +691,40 @@ void WorldShowcase::buildCityMeshes()
         instances.push_back({wm, glm::vec4(wallCol, 420.0f + i + 0.2f)});
     }
 
+    // 8. Weathered geological boulders & coastal rock outcrops anchored slightly into terrain
+    std::mt19937 rockRng(5512u);
+    std::uniform_real_distribution<float> rCoord(-kTerrainWorldSize * 0.44f, kTerrainWorldSize * 0.44f);
+    std::uniform_real_distribution<float> r01(0.0f, 1.0f);
+    int placedRocks = 0;
+    for (int attempt = 0; attempt < 900 && placedRocks < 72; ++attempt)
+    {
+        const float rx = rCoord(rockRng);
+        const float rz = rCoord(rockRng);
+        if (glm::length(glm::vec2(rx, rz) - m_cityCenter) < m_cityRadius * 1.06f) continue;
+
+        const float rh = sampleTerrainHeight(rx, rz);
+        const float hx = sampleTerrainHeight(rx + 1.0f, rz) - sampleTerrainHeight(rx - 1.0f, rz);
+        const float hz = sampleTerrainHeight(rx, rz + 1.0f) - sampleTerrainHeight(rx, rz - 1.0f);
+        const float slope = std::sqrt(hx * hx + hz * hz) * 0.5f;
+        const bool isCoast = (rh > m_waterLevel - 0.6f && rh < m_waterLevel + 2.4f);
+        const bool isCliff = (slope > 0.38f && rh > m_waterLevel + 1.5f);
+        if (!isCoast && !isCliff) continue;
+
+        const float sx = 1.2f + r01(rockRng) * 2.8f;
+        const float sy = 0.8f + r01(rockRng) * 1.9f;
+        const float sz = 1.2f + r01(rockRng) * 2.6f;
+        glm::mat4 rm(1.0f);
+        // Anchor ~38% into terrain so boulders never float on slopes
+        rm = glm::translate(rm, glm::vec3(rx, rh + sy * 0.14f, rz));
+        rm = glm::rotate(rm, r01(rockRng) * 6.2831853f, glm::vec3(0.0f, 1.0f, 0.0f));
+        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.45f, glm::vec3(1.0f, 0.0f, 0.0f));
+        rm = glm::rotate(rm, (r01(rockRng) - 0.5f) * 0.45f, glm::vec3(0.0f, 0.0f, 1.0f));
+        rm = glm::scale(rm, glm::vec3(sx, sy, sz));
+        const glm::vec3 rockTint = glm::mix(glm::vec3(0.18f, 0.175f, 0.17f), glm::vec3(0.30f, 0.28f, 0.25f), r01(rockRng));
+        instances.push_back({rm, glm::vec4(rockTint, 500.0f + placedRocks + 0.2f)});
+        ++placedRocks;
+    }
+
     glGenVertexArrays(1, &m_cityVao);
     glGenBuffers(1, &m_cityVbo);
     glGenBuffers(1, &m_cityEbo);
